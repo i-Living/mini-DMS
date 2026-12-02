@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "ru-RU"
+early_access: false
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  sequence_diagrams: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+
+  # Документация и гайд не ревьюятся: там проза, а не код.
+  path_filters:
+    - "!docs/**"
+    - "!**/*.md"
+    - "!**/package-lock.json"
+
+  path_instructions:
+    - path: "api/**"
+      instructions: >-
+        Проект учебный, требования в docs/PLAN.md и AGENTS.md. Проверяй: в managed-транзакции
+        Sequelize каждый запрос получает { transaction: t }; статус документа меняет только
+        documents/service.ts; модули импортируют друг друга только через public.ts; ошибки
+        возвращаются как {code, message} со статусом 400/404/409; значения env без дефолтов.
+    - path: "web/**"
+      instructions: >-
+        Svelte 5: только руны ($props, $state, $derived), обработчики как пропсы (onclick), без
+        export let / on:click / <slot>. Мутации — через form actions в +page.server.ts с
+        redirect(303) при успехе и fail(400, {error}) при ошибке; браузер не ходит в API напрямую.
+        Поля форм — bind:value, иначе гидратация затирает ввод.
+    - path: "**/*.spec.ts"
+      instructions: >-
+        Тесты не должны зависеть от данных прошлых прогонов: уникальные названия и поиск строки по
+        названию, а не .first().
+
+chat:
+  auto_reply: true
