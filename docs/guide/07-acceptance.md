@@ -1,0 +1,587 @@
+# Глава 07. Приёмка: Playwright, протокол испытаний и README
+
+**Этап 6 плана, ~45 минут.**
+После этой главы `npm run test:e2e` прогоняет семь сценариев в браузере, `npm run acceptance`
+перегенерирует `docs/acceptance-protocol.md`, README объясняет, как всё запустить.
+
+---
+
+## 1. Что осваиваем
+
+| Понятие | Зачем |
+|---|---|
+| Playwright | управление настоящим браузером |
+| `webServer` в конфиге | тест сам поднимает api и web |
+| `data-testid` | стабильные селекторы |
+| автоожидания (`expect(locator)`) | тесты не «спят», а ждут условие |
+| API-прогон без браузера | протокол испытаний быстро и воспроизводимо |
+| генерация Markdown | протокол — артефакт, а не ручная таблица |
+
+---
+
+## 2. Зачем два вида проверок
+
+- **Playwright** проверяет то, что видит пользователь: кнопки, тексты, переходы. Медленнее, зато
+  ловит ошибки в form actions, разметке и гидратации.
+- **`acceptance.ts`** проверяет те же сценарии через HTTP API. Быстро, без браузера, и главное —
+  генерирует протокол испытаний: таблицу «сценарий → шаги → ожидание → результат → дата».
+
+Оба вида нужны: первый доказывает, что приложение работает, второй — что требования выполнены
+(и это можно показать).
+
+---
+
+## 3. Конфиг Playwright
+
+### 3.1 `playwright.config.ts` (в корне репозитория)
+
+```ts
+import { defineConfig, devices } from '@playwright/test';
+
+/** Адрес API: тот же, что PUBLIC_API_URL у веба (по умолчанию порт из .env.example). */
+const API_URL = process.env.PUBLIC_API_URL ?? 'http://localhost:3000';
+
+export default defineConfig({
+	testDir: './api/test/e2e',
+	fullyParallel: false,
+	workers: 1,
+	reporter: [['list']],
+	use: {
+		baseURL: 'http://localhost:5173',
+		trace: 'retain-on-failure'
+	},
+	projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+	webServer: [
+		{
+			command: 'npm run dev --workspace api',
+			url: `${API_URL}/health`,
+			reuseExistingServer: true,
+			timeout: 60_000
+		},
+		{
+			command: 'npm run dev --workspace web',
+			url: 'http://localhost:5173',
+			reuseExistingServer: true,
+			timeout: 60_000
+		}
+	]
+});
+```
+
+Разбор:
+
+- **`testDir: './api/test/e2e'`** — путь зафиксирован в `AGENTS.md`. Тесты проверяют систему целиком,
+  поэтому лежат не в `web/`.
+- **`workers: 1`, `fullyParallel: false`** — сценарии пишут в одну базу; параллельность сделала бы
+  результаты зависимыми друг от друга.
+- **`webServer`** — массив из двух серверов. Playwright поднимает их сам, ждёт `url` и только потом
+  начинает тесты. `reuseExistingServer: true` — если `npm run dev` уже запущен, ничего не
+  перезапускается.
+- **`API_URL`** — тот же адрес, что `PUBLIC_API_URL` у веба; по умолчанию `http://localhost:3000`.
+  Если API поднят на другом порту, экспортируйте `PUBLIC_API_URL` перед запуском тестов.
+- **`trace: 'retain-on-failure'`** — при падении остаётся трейс, который открывается
+  `npx playwright show-trace`.
+
+### 3.2 Установка браузера
+
+```bash
+npx playwright install chromium
+```
+
+Скачивается один раз (~150 МБ). Версия `@playwright/test` прибита (`1.65.0`), потому что каждой
+версии соответствует своя ревизия браузера: если поставить «свежую» без скачивания, тест упадёт с
+`Executable doesn't exist at …/chromium_headless_shell-XXXX`.
+
+---
+
+## 4. Семь сценариев
+
+### 4.1 `api/test/e2e/approval.spec.ts`
+
+```ts
+import { expect, test, type Page } from '@playwright/test';
+
+let counter = 0;
+function uniqueTitle(prefix: string): string {
+	counter += 1;
+	return `${prefix} ${Date.now()}-${counter}`;
+}
+
+/** Создаёт документ через UI и возвращает его название. */
+async function createDocument(page: Page, title: string): Promise<void> {
+	await page.goto('/');
+	await page.getByRole('textbox', { name: 'Название' }).fill(title);
+	await page.getByTestId('create-submit').click();
+	await expect(page.getByTestId('status')).toHaveText('черновик');
+}
+
+async function openDecision(page: Page, role: 'юрист' | 'экономист') {
+	return page.locator('[data-testid="approval"]').filter({ hasText: role });
+}
+
+async function approve(page: Page, role: 'юрист' | 'экономист'): Promise<void> {
+	await (await openDecision(page, role)).getByRole('button', { name: 'Согласовать' }).click();
+}
+
+test('1. Создание документа даёт черновик и номер', async ({ page }) => {
+	await createDocument(page, uniqueTitle('Приказ'));
+	await expect(page.locator('h1')).toContainText(/СЭД-\d{4}-\d{6}/);
+	await expect(page.getByTestId('status')).toHaveText('черновик');
+	await expect(page.getByTestId('current-body')).toHaveText('');
+});
+
+test('2. Новая версия увеличивает номер версии и попадает в ленту', async ({ page }) => {
+	await createDocument(page, uniqueTitle('Приказ'));
+	await page.getByPlaceholder('Текст новой версии').fill('текст второй версии');
+	await page.getByRole('button', { name: 'Сохранить версию' }).click();
+	await expect(page.getByTestId('meta')).toContainText('версия 2');
+	await expect(page.getByTestId('current-body')).toHaveText('текст второй версии');
+	await expect(page.getByTestId('audit')).toContainText('version.added');
+});
+
+test('3. Отправка на согласование создаёт две визы', async ({ page }) => {
+	const title = uniqueTitle('Приказ');
+	await createDocument(page, title);
+	await page.getByTestId('submit').click();
+	await expect(page.getByTestId('status')).toHaveText('на согласовании');
+	await expect(page.getByTestId('approval')).toHaveCount(2);
+
+	await page.goto('/?status=on_approval');
+	const row = page.getByTestId('document-row').filter({ hasText: title });
+	await expect(row).toContainText('юрист, экономист');
+});
+
+test('4. После одной визы статус не меняется, ждёт второго', async ({ page }) => {
+	const title = uniqueTitle('Приказ');
+	await createDocument(page, title);
+	await page.getByTestId('submit').click();
+	await approve(page, 'юрист');
+	await expect(page.getByTestId('status')).toHaveText('на согласовании');
+	await expect(await openDecision(page, 'экономист')).toContainText('ожидает');
+
+	await page.goto('/?status=on_approval');
+	const row = page.getByTestId('document-row').filter({ hasText: title });
+	await expect(row).toContainText('экономист');
+	await expect(row).not.toContainText('юрист');
+});
+
+test('5. Две визы переводят документ в согласован', async ({ page }) => {
+	await createDocument(page, uniqueTitle('Приказ'));
+	await page.getByTestId('submit').click();
+	await approve(page, 'юрист');
+	await approve(page, 'экономист');
+	await expect(page.getByTestId('status')).toHaveText('согласован');
+});
+
+test('6. Подпись делает документ неизменяемым', async ({ page }) => {
+	await createDocument(page, uniqueTitle('Приказ'));
+	await page.getByTestId('submit').click();
+	await approve(page, 'юрист');
+	await approve(page, 'экономист');
+	await page.getByTestId('sign').click();
+	await expect(page.getByTestId('status')).toHaveText('подписан');
+	await expect(page.getByTestId('sign')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Сохранить версию' })).toHaveCount(0);
+});
+
+test('7. Отклонение с комментарием и повторная отправка', async ({ page }) => {
+	await createDocument(page, uniqueTitle('Приказ'));
+	await page.getByTestId('submit').click();
+	const lawyer = await openDecision(page, 'юрист');
+	await lawyer.getByPlaceholder('Комментарий (обязателен при отклонении)').fill('Нужна доработка');
+	await lawyer.getByRole('button', { name: 'Отклонить' }).click();
+	await expect(page.getByTestId('status')).toHaveText('отклонён');
+
+	await page.getByTestId('submit').click();
+	await expect(page.getByTestId('status')).toHaveText('на согласовании');
+	for (const role of ['юрист', 'экономист'] as const) {
+		await expect(await openDecision(page, role)).toContainText('ожидает');
+	}
+});
+```
+
+Почему тесты написаны именно так:
+
+- **Уникальные названия** (`Date.now()` + счётчик) — тесты не зависят от данных, оставшихся в базе.
+- **Строка в списке ищется по названию**, а не `.first()`: в базе могут быть документы от прошлых
+  прогонов, и первый ряд не обязательно наш.
+- **Хелпер `createDocument`** — один и тот же путь через UI, не дублируется.
+- **Локаторы по роли и `data-testid`**, а не по CSS-классам: классы меняются при правке вёрстки.
+- **`expect(...).toHaveText(...)` вместо `waitForTimeout`** — Playwright сам ждёт до 5 секунд, тест
+  не «мигает».
+- **В сценарии 6 проверяется отсутствие кнопок** после подписи — так проверяется неизменяемость
+  с точки зрения пользователя.
+- **В сценарии 7 проверяется сброс виз** после повторной отправки.
+
+### 4.2 Прогон
+
+```bash
+npm run test:e2e
+```
+
+Реальный вывод:
+
+```
+Running 7 tests using 1 worker
+
+  ✓  1 [chromium] › api/test/e2e/approval.spec.ts:25:1 › 1. Создание документа даёт черновик и номер (812ms)
+  ✓  2 [chromium] › api/test/e2e/approval.spec.ts:32:1 › 2. Новая версия увеличивает номер версии и попадает в ленту (666ms)
+  ✓  3 [chromium] › api/test/e2e/approval.spec.ts:41:1 › 3. Отправка на согласование создаёт две визы (790ms)
+  ✓  4 [chromium] › api/test/e2e/approval.spec.ts:52:1 › 4. После одной визы статус не меняется, ждёт второго (859ms)
+  ✓  5 [chromium] › api/test/e2e/approval.spec.ts:63:1 › 5. Две визы переводят документ в согласован (732ms)
+  ✓  6 [chromium] › api/test/e2e/approval.spec.ts:71:1 › 6. Подпись делает документ неизменяемым (1.0s)
+  ✓  7 [chromium] › api/test/e2e/approval.spec.ts:82:1 › 7. Отклонение с комментарием и повторная отправка (963ms)
+
+  7 passed (7.4s)
+```
+
+---
+
+## 5. Протокол испытаний
+
+### 5.1 `api/scripts/acceptance.ts`
+
+```ts
+/**
+ * Приёмочные испытания через API. Пишет отчёт в docs/acceptance-protocol.md.
+ * Запуск: npm run acceptance (нужны поднятые API и БД)
+ */
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const API = process.env.ACCEPTANCE_API_URL ?? 'http://localhost:3000';
+/** Путь считается от файла скрипта: api/scripts → ../../docs */
+const OUT = process.env.ACCEPTANCE_OUT ?? fileURLToPath(new URL('../../docs/acceptance-protocol.md', import.meta.url));
+
+type Step = { action: string; expectation: string; actual: string };
+type Scenario = { id: number; title: string; steps: Step[]; passed: boolean; error?: string };
+
+async function call<T>(path: string, init?: { method?: string; body?: unknown; actor?: string }): Promise<{ status: number; body: T }> {
+	const response = await fetch(new URL(path, API), {
+		method: init?.method ?? 'GET',
+		headers: {
+			accept: 'application/json',
+			...(init?.body ? { 'content-type': 'application/json' } : {}),
+			'x-actor': init?.actor ?? 'user:demo'
+		},
+		body: init?.body ? JSON.stringify(init.body) : undefined
+	});
+	const text = await response.text();
+	return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
+}
+
+type Doc = { id: string; regNumber: string; status: string; currentVersion: number; versions: { version: number; body: string }[]; approvals: { role: string; decision: string; comment: string | null }[]; audit: { action: string }[] };
+
+function assert(condition: unknown, message: string): asserts condition {
+	if (!condition) throw new Error(message);
+}
+
+async function scenario(id: number, title: string, run: (steps: Step[]) => Promise<void>): Promise<Scenario> {
+	const steps: Step[] = [];
+	try {
+		await run(steps);
+		return { id, title, steps, passed: true };
+	} catch (error) {
+		return { id, title, steps, passed: false, error: error instanceof Error ? error.message : String(error) };
+	}
+}
+
+const results: Scenario[] = [];
+
+results.push(await scenario(1, 'Создание документа', async (steps) => {
+	const created = await call<{ id: string; regNumber: string; status: string }>('/api/documents', { method: 'POST', body: { title: 'Приказ о регламенте' } });
+	steps.push({ action: 'POST /api/documents', expectation: '201, статус draft, номер СЭД-ГГГГ-NNNNNN', actual: `${created.status} ${created.body.regNumber} ${created.body.status}` });
+	assert(created.status === 201, `ожидали 201, получили ${created.status}`);
+	assert(/^СЭД-\d{4}-\d{6}$/.test(created.body.regNumber), 'номер не соответствует формату');
+	assert(created.body.status === 'draft', 'статус не draft');
+}));
+
+const workDoc = await (async () => {
+	const created = await call<{ id: string }>('/api/documents', { method: 'POST', body: { title: 'Документ для сценариев' } });
+	return created.body.id;
+})();
+
+results.push(await scenario(2, 'Новая версия', async (steps) => {
+	const added = await call<{ version: number }>(`/api/documents/${workDoc}/versions`, { method: 'POST', body: { body: 'текст версии 2' } });
+	const card = await call<Doc>(`/api/documents/${workDoc}`);
+	steps.push({ action: 'POST /api/documents/:id/versions', expectation: 'version = 2, currentVersion = 2, в ленте version.added', actual: `version=${added.body.version}, currentVersion=${card.body.currentVersion}` });
+	assert(added.body.version === 2, 'версия не 2');
+	assert(card.body.currentVersion === 2, 'currentVersion не 2');
+	assert(card.body.audit.some((entry) => entry.action === 'version.added'), 'нет записи version.added');
+}));
+
+results.push(await scenario(3, 'Отправка на согласование', async (steps) => {
+	const submitted = await call<{ status: string }>(`/api/documents/${workDoc}/submit`, { method: 'POST' });
+	const card = await call<Doc>(`/api/documents/${workDoc}`);
+	steps.push({ action: 'POST /api/documents/:id/submit', expectation: 'on_approval, две визы pending', actual: `${submitted.body.status}, виз: ${card.body.approvals.length}, pending: ${card.body.approvals.filter((a) => a.decision === 'pending').length}` });
+	assert(submitted.body.status === 'on_approval', 'статус не on_approval');
+	assert(card.body.approvals.length === 2 && card.body.approvals.every((a) => a.decision === 'pending'), 'визы не созданы');
+}));
+
+results.push(await scenario(4, 'Одна виза из двух', async (steps) => {
+	await call(`/api/documents/${workDoc}/approvals/lawyer/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:lawyer' });
+	const card = await call<Doc>(`/api/documents/${workDoc}`);
+	const list = await call<{ id: string; waitingFor: string[] }[]>('/api/documents?status=on_approval');
+	const row = list.body.find((item) => item.id === workDoc);
+	steps.push({ action: 'POST .../approvals/lawyer/decision approved', expectation: 'статус on_approval, ждёт экономиста', actual: `${card.body.status}, waitingFor=${row?.waitingFor.join(',')}` });
+	assert(card.body.status === 'on_approval', 'статус изменился раньше времени');
+	assert(row?.waitingFor.join(',') === 'economist', 'в списке не ждёт экономиста');
+}));
+
+results.push(await scenario(5, 'Обе визы', async (steps) => {
+	const decided = await call<{ status: string }>(`/api/documents/${workDoc}/approvals/economist/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:economist' });
+	steps.push({ action: 'POST .../approvals/economist/decision approved', expectation: 'статус approved', actual: decided.body.status });
+	assert(decided.body.status === 'approved', 'статус не approved');
+}));
+
+results.push(await scenario(6, 'Подпись и запрет изменений', async (steps) => {
+	const signed = await call<{ status: string }>(`/api/documents/${workDoc}/sign`, { method: 'POST' });
+	const again = await call(`/api/documents/${workDoc}/sign`, { method: 'POST' });
+	const edit = await call(`/api/documents/${workDoc}/versions`, { method: 'POST', body: { body: 'поздно' } });
+	steps.push({ action: 'POST /sign дважды и POST /versions', expectation: 'signed, затем 409 с текстом', actual: `${signed.body.status}, ${again.status}, ${edit.status}` });
+	assert(signed.body.status === 'signed', 'статус не signed');
+	assert(again.status === 409, 'повторная подпись не 409');
+	assert(edit.status === 409, 'правка подписанного не 409');
+}));
+
+results.push(await scenario(7, 'Отклонение и повторная отправка', async (steps) => {
+	const created = await call<{ id: string }>('/api/documents', { method: 'POST', body: { title: 'Документ на отклонение' } });
+	const id = created.body.id;
+	await call(`/api/documents/${id}/submit`, { method: 'POST' });
+	const rejected = await call<Doc>(`/api/documents/${id}/approvals/lawyer/decision`, { method: 'POST', body: { decision: 'rejected', comment: 'Нужна доработка' }, actor: 'user:lawyer' });
+	const resubmitted = await call<{ status: string }>(`/api/documents/${id}/submit`, { method: 'POST' });
+	const card = await call<Doc>(`/api/documents/${id}`);
+	steps.push({ action: 'reject с комментарием → submit', expectation: 'rejected, затем on_approval с чистыми визами', actual: `${rejected.body.status} → ${resubmitted.body.status}, pending=${card.body.approvals.filter((a) => a.decision === 'pending').length}` });
+	assert(rejected.body.status === 'rejected', 'статус не rejected');
+	assert(resubmitted.body.status === 'on_approval', 'повторная отправка не сработала');
+	assert(card.body.approvals.every((a) => a.decision === 'pending' && a.comment === null), 'визы не пересозданы');
+}));
+
+const passed = results.filter((item) => item.passed).length;
+const lines = [
+	'# Протокол приёмочных испытаний',
+	'',
+	`Дата прогона: ${new Date().toISOString()}`,
+	`Среда: ${API}`,
+	'',
+	'| № | Сценарий | Шаги | Ожидание | Результат |',
+	'|---|---|---|---|---|',
+	...results.map((item) => {
+		const steps = item.steps.map((step) => `${step.action} (ожидали: ${step.expectation}; получили: ${step.actual})`).join('<br>').replaceAll('|', '\\|');
+		const expectation = item.steps.map((step) => step.expectation).join('<br>').replaceAll('|', '\\|');
+		const result = item.passed ? 'пройдено' : `провалено: ${item.error}`;
+		return `| ${item.id} | ${item.title} | ${steps} | ${expectation} | ${result} |`;
+	}),
+	'',
+	`Итог: ${passed} из ${results.length} сценариев пройдено.`,
+	''
+];
+
+mkdirSync(dirname(OUT), { recursive: true });
+writeFileSync(OUT, lines.join('\n'), 'utf8');
+console.log(lines.join('\n'));
+if (passed !== results.length) process.exit(1);
+```
+
+Что здесь важно:
+
+- **Путь к протоколу считается от файла скрипта** (`new URL('../../docs/…', import.meta.url)`), а не
+  от текущей папки: скрипт запускается из `api/`, а файл должен лежать в `docs/` корня.
+- **Каждый сценарий возвращает шаги и результат.** Протокол не «написан», а собран из фактических
+  ответов API — его невозможно обновить вручную и забыть.
+- **`assert` бросает исключение** — сценарий помечается «провалено» с текстом причины, остальные
+  продолжают выполняться.
+- **`process.exit(1)` при провале** — команда годится для проверки в скрипте или CI.
+- **Дата прогона** попадает в документ: видно, когда это действительно проверяли.
+
+### 5.2 Прогон
+
+```bash
+npm run dev --workspace api    # API должен быть поднят
+npm run acceptance             # из корня
+```
+
+Реальный результат (сокращённо):
+
+```markdown
+# Протокол приёмочных испытаний
+
+Дата прогона: 2026-12-02T18:49:36.716Z
+Среда: http://localhost:3000
+
+| № | Сценарий | Шаги | Ожидание | Результат |
+|---|---|---|---|---|
+| 1 | Создание документа | POST /api/documents (ожидали: 201, статус draft, номер СЭД-ГГГГ-NNNNNN; получили: 201 СЭД-2026-000001 draft) | 201, статус draft, номер СЭД-ГГГГ-NNNNNN | пройдено |
+| 2 | Новая версия | POST /api/documents/:id/versions (ожидали: version = 2, currentVersion = 2, в ленте version.added; получили: version=2, currentVersion=2) | version = 2, currentVersion = 2, в ленте version.added | пройдено |
+| 3 | Отправка на согласование | POST /api/documents/:id/submit (ожидали: on_approval, две визы pending; получили: on_approval, виз: 2, pending: 2) | on_approval, две визы pending | пройдено |
+| 4 | Одна виза из двух | POST .../approvals/lawyer/decision approved (ожидали: статус on_approval, ждёт экономиста; получили: on_approval, waitingFor=economist) | статус on_approval, ждёт экономиста | пройдено |
+| 5 | Обе визы | POST .../approvals/economist/decision approved (ожидали: статус approved; получили: approved) | статус approved | пройдено |
+| 6 | Подпись и запрет изменений | POST /sign дважды и POST /versions (ожидали: signed, затем 409 с текстом; получили: signed, 409, 409) | signed, затем 409 с текстом | пройдено |
+| 7 | Отклонение и повторная отправка | reject с комментарием → submit (ожидали: rejected, затем on_approval с чистыми визами; получили: rejected → on_approval, pending=2) | rejected, затем on_approval с чистыми визами | пройдено |
+
+Итог: 7 из 7 сценариев пройдено.
+```
+
+Этот файл и есть «ПМИ» для интервью: таблица требований с фактом прогона.
+
+---
+
+## 6. Проверка границ модулей
+
+`scripts/check-boundaries.mjs` — короткий скрипт вместо правила ESLint (ESLint в проекте не
+настраивался, это записано в README как долг).
+
+```js
+/**
+ * Проверяет, что модули не импортируют внутренности друг друга.
+ * Разрешено: modules/<чужой>/public.ts. Запрещено: service|repository|schemas|models.
+ */
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+
+const ROOT = new URL('../api/src/modules', import.meta.url).pathname;
+const OWNER = /modules\/([a-z-]+)\/(public|service|repository|schemas|models)\.ts/;
+
+function walk(dir) {
+	return readdirSync(dir).flatMap((entry) => {
+		const path = join(dir, entry);
+		return statSync(path).isDirectory() ? walk(path) : [path];
+	});
+}
+
+const problems = [];
+for (const file of walk(ROOT)) {
+	const ownerMatch = file.match(OWNER);
+	if (!ownerMatch) continue;
+	const owner = ownerMatch[1];
+	const source = readFileSync(file, 'utf8');
+	for (const match of source.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
+		const specifier = match[1];
+		const target = specifier.match(OWNER);
+		if (!target) continue;
+		const [, targetModule, targetFile] = target;
+		if (targetModule !== owner && targetFile !== 'public') {
+			problems.push(`${relative(process.cwd(), file)}: импорт ${specifier}`);
+		}
+	}
+}
+
+if (problems.length > 0) {
+	console.error('Нарушены границы модулей:');
+	for (const problem of problems) console.error(`  ${problem}`);
+	process.exit(1);
+}
+console.log('Границы модулей соблюдены');
+```
+
+Запуск:
+
+```bash
+npm run check:boundaries
+# Границы модулей соблюдены
+```
+
+Проверьте, что скрипт действительно ловит нарушение: временно добавьте в
+`documents/service.ts` импорт `../approvals/service.ts` — команда должна завершиться с кодом 1 и
+напечатать файл и импорт.
+
+---
+
+## 7. README
+
+Минимальный README (не больше экрана), который отвечает на три вопроса:
+
+````markdown
+# Мини-СЭД
+
+Справочник документов с согласованием: версии, две визы (юрист, экономист), журнал действий,
+BPMN-схема с подсветкой шага.
+
+## Запуск
+
+```bash
+docker compose up -d db
+cp .env.example api/.env && cp .env.example web/.env
+npm install && npm run db:migrate
+npm run dev          # api :3000, web :5173
+```
+
+## Проверка
+
+```bash
+npm run check            # типы
+npm run test:e2e         # 7 сценариев в браузере
+npm run acceptance       # протокол docs/acceptance-protocol.md
+```
+
+- API и Swagger: http://localhost:3000/docs
+- Список: http://localhost:5173
+
+## Чего нет (сознательно)
+
+Авторизация, загрузка файлов, ЭП, уведомления, поиск, архив, CI, Camunda в рантайме.
+
+## Идеи на потом
+
+- идемпотентность `POST /api/documents` по `Idempotency-Key`;
+- Camunda 8 Run + job worker отдельным скриптом;
+- RLS-политика на `documents`.
+
+## Долги
+
+- правило ESLint `no-restricted-imports` для границ модулей (сейчас `npm run check:boundaries`);
+- сидеры с демо-документами.
+````
+
+Три команды запуска — требование `AGENTS.md`. Скриншот карточки добавьте в `docs/screenshot.png` и
+вставьте в README строкой `![Карточка документа](docs/screenshot.png)`.
+
+---
+
+## 8. Финальная проверка (Definition of Done)
+
+```bash
+# 1. Схема с нуля
+docker compose down -v && docker compose up -d db
+npm run db:migrate
+npm run db:migrate:undo:all && npm run db:migrate
+
+# 2. Типы
+npm run check
+
+# 3. Границы
+npm run check:boundaries
+
+# 4. Сборка
+npm run build
+
+# 5. E2E и протокол (api должен быть поднят для acceptance)
+npm run test:e2e
+npm run dev --workspace api &
+npm run acceptance
+```
+
+Ожидаемо: миграции проходят вверх и вниз, `check` без ошибок, `7 passed`, «7 из 7» в протоколе.
+
+Чек-лист из `docs/PLAN.md` §14 — по пунктам, без «почти».
+
+---
+
+## 9. Грабли этапа
+
+| Симптом | Причина | Лечение |
+|---|---|---|
+| `Executable doesn't exist at …/chromium_headless_shell-XXXX` | версия Playwright не совпадает со скачанным браузером | `npx playwright install chromium`; версия пакета прибита |
+| Тест падает на вводе в поле | гидратация затирает значение (см. главу 04) | `bind:value` в форме |
+| `webServer` таймаут | порт занят или сервер падает на старте | запустить `npm run dev` руками и посмотреть лог |
+| Тест проходит локально и падает «с нуля» | данные из прошлых прогонов | уникальные названия; чистая БД перед прогоном |
+| Протокол пишется не туда | путь считался от `cwd` | путь от `import.meta.url` |
+| `npm run acceptance` падает с `fetch failed` | API не запущен | поднять api или поменять `ACCEPTANCE_API_URL` |
+
+---
+
+## 10. Готово
+
+Дальше — только улучшения из README «Идеи на потом». Основной цикл, приёмка и протокол закрыты;
+на интервью показываются `/docs`, протокол и `7 passed`.

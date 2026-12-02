@@ -1,0 +1,23 @@
+# зависимости
+node_modules/
+
+# сборка
+dist/
+build/
+.svelte-kit/
+
+# окружение
+.env
+.env.*
+!.env.example
+
+# тесты и отчёты
+test-results/
+playwright-report/
+blob-report/
+coverage/
+
+# прочее
+*.log
+.DS_Store
+.idea/
