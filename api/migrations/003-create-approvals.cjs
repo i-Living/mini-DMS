@@ -35,5 +35,8 @@ module.exports = {
 
 	async down(queryInterface) {
 		await queryInterface.dropTable('approvals');
+		// Типы не удаляются вместе с таблицей — иначе откат оставляет мусор в схеме.
+		await queryInterface.sequelize.query('DROP TYPE IF EXISTS enum_approvals_role');
+		await queryInterface.sequelize.query('DROP TYPE IF EXISTS enum_approvals_decision');
 	}
 };

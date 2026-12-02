@@ -77,12 +77,20 @@
 
 ```js
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const workspaces = ['api', 'web'];
+const root = fileURLToPath(new URL('..', import.meta.url));
+// На этапе 0 воркспейса web ещё нет — запускаем только те, что есть.
+const workspaces = ['api', 'web'].filter((workspace) => existsSync(join(root, workspace, 'package.json')));
+if (workspaces.length === 0) throw new Error('Не найдено ни одного воркспейса (api, web)');
+
+// В Windows .cmd-файлы запускаются только через оболочку (Node 22+).
+const isWindows = process.platform === 'win32';
 
 const children = workspaces.map((workspace) =>
-	spawn(npm, ['run', 'dev', '--workspace', workspace], { stdio: 'inherit' })
+	spawn('npm', ['run', 'dev', '--workspace', workspace], { stdio: 'inherit', shell: isWindows })
 );
 
 let stopping = false;
@@ -101,7 +109,9 @@ for (const child of children) {
 ```
 
 `stdio: 'inherit'` — логи обоих процессов идут в один терминал. `SIGINT` (Ctrl+C) убивает оба, иначе
-один останется висеть и займёт порт.
+один останется висеть и займёт порт. Запускаются только существующие воркспейсы: на этапе 0 папки
+`web/` ещё нет, и упавший дочерний процесс погасил бы API через обработчик `exit`. В Windows
+`spawn('npm')` без оболочки не запускает `npm.cmd` (поведение Node 22+), поэтому там включён `shell`.
 
 ### 3.3 `docker-compose.yml`
 
@@ -114,7 +124,7 @@ services:
       POSTGRES_PASSWORD: sed
       POSTGRES_DB: sed
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - sed-data:/var/lib/postgresql/data
     healthcheck:
@@ -128,7 +138,9 @@ volumes:
 ```
 
 Почему `postgres:16-alpine`: версия зафиксирована в `AGENTS.md`, alpine — образ на ~80 МБ вместо ~400.
-Volume нужен, чтобы данные пережили `docker compose down`.
+Volume нужен, чтобы данные пережили `docker compose down`. Порт опубликован как `127.0.0.1:5432:5432`:
+по умолчанию Docker слушает все интерфейсы, и учебная БД с паролем `sed/sed` была бы видна из локальной
+сети. Для подключения с самой машины это ничего не меняет.
 
 ### 3.4 `.env.example`
 
@@ -222,6 +234,11 @@ PUBLIC_API_URL=http://localhost:3000
 ```js
 require('dotenv').config();
 
+const url = process.env.DATABASE_URL;
+if (!url) {
+	throw new Error('Не задана переменная окружения DATABASE_URL');
+}
+
 module.exports = {
 	development: { use_env_variable: 'DATABASE_URL', dialect: 'postgres' },
 	test: { use_env_variable: 'DATABASE_URL', dialect: 'postgres' },
@@ -269,6 +286,8 @@ module.exports = {
 	async down(queryInterface) {
 		await queryInterface.dropTable('documents');
 		await queryInterface.sequelize.query('DROP SEQUENCE documents_reg_number_seq');
+		// dropTable в sequelize-cli не удаляет ENUM-тип: моделей в этом экземпляре нет.
+		await queryInterface.sequelize.query('DROP TYPE IF EXISTS enum_documents_status');
 	}
 };
 ```
@@ -350,6 +369,9 @@ module.exports = {
 
 	async down(queryInterface) {
 		await queryInterface.dropTable('approvals');
+		// Типы не удаляются вместе с таблицей — иначе откат оставляет мусор в схеме.
+		await queryInterface.sequelize.query('DROP TYPE IF EXISTS enum_approvals_role');
+		await queryInterface.sequelize.query('DROP TYPE IF EXISTS enum_approvals_decision');
 	}
 };
 ```
@@ -386,6 +408,10 @@ module.exports = {
   Переименование значений — отдельная миграция, поэтому значения фиксируем сразу.
 - **unique-констрейнты названы явно.** Иначе Sequelize сгенерирует имя, и `down`/повторный `up` на
   разных версиях могут разойтись.
+- **ENUM-типы удаляются в `down` явно.** `dropTable` не трогает связанные типы, если в экземпляре
+  Sequelize нет модели таблицы (а в `sequelize-cli` её нет): после отката остались бы
+  `enum_documents_status`, `enum_approvals_role`, `enum_approvals_decision`. Для этого в `down` стоят
+  `DROP TYPE IF EXISTS`.
 - **`audit_log.id` — `BIGINT autoincrement`**, а не uuid: журнал пишется часто, целочисленный ключ
   дешевле, а порядок записей задаётся именно id.
 - **`down` удаляет в обратном порядке** (сначала зависимые таблицы). У нас порядок обратный и так,
@@ -425,7 +451,7 @@ export class AppError extends Error {
 ### 4.7 `api/src/app.ts` (минимальная версия)
 
 ```ts
-import Fastify from 'fastify';
+import Fastify, { type FastifyError } from 'fastify';
 import cors from '@fastify/cors';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
@@ -445,17 +471,24 @@ export async function buildApp() {
 	});
 	await app.register(swaggerUi, { routePrefix: '/docs' });
 
-	app.setErrorHandler((error, _request, reply) => {
+	app.setErrorHandler((error: FastifyError, _request, reply) => {
 		if (error instanceof AppError) {
 			return reply.status(error.statusCode).send({ code: error.code, message: error.message });
 		}
-		if (error instanceof Error && 'validation' in error) {
-			// Детали валидации — в лог, пользователю один понятный текст.
-			app.log.info({ validation: error.message }, 'ошибка валидации запроса');
+		// Схемная валидация и ошибки разбора тела (битый JSON) — это 4xx от Fastify.
+		const status = typeof error.statusCode === 'number' ? error.statusCode : 500;
+		if (status >= 400 && status < 500) {
+			// Детали — в лог, пользователю один понятный текст.
+			app.log.info({ validation: error.message }, 'ошибка запроса');
 			return reply.status(400).send({ code: 'VALIDATION_ERROR', message: 'Некорректные данные запроса' });
 		}
 		const message = error instanceof Error ? error.message : 'Внутренняя ошибка сервера';
 		return reply.status(500).send({ code: 'INTERNAL_ERROR', message });
+	});
+
+	// Без этого Fastify отвечает 404 в своём формате, без поля code.
+	app.setNotFoundHandler((_request, reply) => {
+		return reply.status(404).send({ code: 'NOT_FOUND', message: 'Маршрут не найден' });
 	});
 
 	app.get(
@@ -479,9 +512,12 @@ export async function buildApp() {
 1. **Swagger регистрируется до роутов.** Иначе роуты не попадут в документ.
 2. **`app.ready()` до возврата.** Гарантирует, что все плагины загрузились; иначе `/docs` может
    оказаться пустым.
-3. **Обработчик ошибок — один на приложение.** Ошибки домена приходят как `AppError`, ошибки схем
-   Fastify помечаются полем `validation`. Сообщения Ajv английские и технические, поэтому наружу уходит
-   один русский текст, а подробности — в лог.
+3. **Обработчик ошибок — один на приложение.** Ошибки домена приходят как `AppError`; всё, что Fastify
+   пометил 4xx (схемная валидация, битый JSON в теле), тоже уходит как 400 с русским текстом, а
+   подробности — в лог. 500 остаётся для неожиданных исключений.
+4. **`setNotFoundHandler` нужен отдельно.** Отсутствующий маршрут не проходит через `setErrorHandler`:
+   без него Fastify отвечает в своём формате — без поля `code`, и клиент не может отличить 404 от
+   других ошибок.
 
 ### 4.8 `api/src/server.ts`
 

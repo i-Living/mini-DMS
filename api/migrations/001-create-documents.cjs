@@ -27,5 +27,7 @@ module.exports = {
 	async down(queryInterface) {
 		await queryInterface.dropTable('documents');
 		await queryInterface.sequelize.query('DROP SEQUENCE documents_reg_number_seq');
+		// dropTable в sequelize-cli не удаляет ENUM-тип: моделей в этом экземпляре нет.
+		await queryInterface.sequelize.query('DROP TYPE IF EXISTS enum_documents_status');
 	}
 };

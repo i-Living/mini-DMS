@@ -328,7 +328,7 @@ sibedge-lab/
 | Схема ответа отсутствует → `openapi-typescript` даёт `undefined` | Схема ответа у каждого эндпоинта (проверено) |
 | Гидратация затирает введённый текст | `bind:value` + `$state` (проверено) |
 | bpmn-js падает на SSR | `import('bpmn-js/lib/Viewer')` внутри `onMount` (проверено) |
-| Занят порт 5432 | В `docker-compose.yml` порт настраиваемый: `"5432:5432"`; при конфликте — остановить чужой контейнер или поменять левую часть и `DATABASE_URL` |
+| Занят порт 5432 | В `docker-compose.yml` порт настраиваемый: `"127.0.0.1:5432:5432"`; при конфликте — остановить чужой контейнер или поменять левую часть и `DATABASE_URL` |
 | Браузер Playwright не скачан | `npx playwright install chromium` в этапе 6; версия `@playwright/test` фиксируется, чтобы совпасть с кэшем |
 | `curl -X POST` без `content-type` → 415 от SvelteKit | В проверках указывать `-H 'content-type: application/x-www-form-urlencoded'` и `-d ''` |
 
