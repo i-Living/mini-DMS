@@ -84,7 +84,8 @@ export async function applyDecision(
 ): Promise<void> {
 	row.decision = input.decision;
 	row.comment = input.comment;
-	row.decidedAt = new Date();
+	// Сброс визы в pending — ещё не решение: отметку времени убираем.
+	row.decidedAt = input.decision === 'pending' ? null : new Date();
 	await row.save({ transaction: tx });
 }
 
@@ -175,7 +176,7 @@ import type { Transaction } from 'sequelize';
 import type { ApprovalDecision, ApprovalRole } from '../../models/approval.ts';
 import * as service from './service.ts';
 
-export const ROLES: readonly ApprovalRole[] = ['lawyer', 'economist'];
+export { ROLES } from './repository.ts';
 
 export type Decision = {
 	role: ApprovalRole;
@@ -220,6 +221,15 @@ export async function decide(
 
 ## 4. Переходы в модуле `documents`
 
+Модулю нужен доступ к визам и типы решений. В `documents/service.ts` первая строка встаёт рядом с
+остальными `import *`, а вторая заменяет прежнюю `import type { ApprovalRole } …` — к типу роли
+добавляется тип решения:
+
+```ts
+import * as approvalsModule from '../approvals/public.ts';
+import type { ApprovalDecision, ApprovalRole } from '../../models/approval.ts';
+```
+
 ### 4.1 Отправка на согласование
 
 ```ts
@@ -255,7 +265,8 @@ export async function decide(
 	comment: string | null,
 	actor: string
 ) {
-	if (decision === 'rejected' && (!comment || comment.trim() === '')) {
+	const normalizedComment = comment?.trim() ? comment.trim() : null;
+	if (decision === 'rejected' && normalizedComment === null) {
 		cannot('COMMENT_REQUIRED', 'При отклонении комментарий обязателен', 400);
 	}
 	return sequelize.transaction(async (t) => {
@@ -265,7 +276,7 @@ export async function decide(
 			cannot('INVALID_TRANSITION', 'Документ не находится на согласовании');
 		}
 		await approvalsModule.decide(
-			{ documentId: doc.id, version: doc.currentVersion, role, decision, comment },
+			{ documentId: doc.id, version: doc.currentVersion, role, decision, comment: normalizedComment },
 			t
 		);
 
@@ -274,7 +285,7 @@ export async function decide(
 			doc.status = 'rejected';
 			await doc.save({ transaction: t });
 			await audit.record(
-				{ documentId: doc.id, actor, action: 'approval.rejected', payload: { role, comment } },
+				{ documentId: doc.id, actor, action: 'approval.rejected', payload: { role, comment: normalizedComment } },
 				t
 			);
 			await audit.record({ documentId: doc.id, actor, action: 'document.rejected', payload: { role } }, t);
@@ -359,9 +370,14 @@ export async function list(status?: Document['status']): Promise<DocumentView[]>
 		byDoc.set(row.documentId, entries);
 	}
 	return docs.map((doc) => {
-		const waitingFor = (byDoc.get(doc.id) ?? [])
-			.filter((entry) => entry.version === doc.currentVersion)
-			.flatMap((entry) => entry.roles);
+		// Виза ждёт решения только пока документ на согласовании: у отклонённого
+		// вторая виза остаётся pending, но ждать уже нечего.
+		const waitingFor =
+			doc.status === 'on_approval'
+				? (byDoc.get(doc.id) ?? [])
+						.filter((entry) => entry.version === doc.currentVersion)
+						.flatMap((entry) => entry.roles)
+				: [];
 		return {
 			id: doc.id,
 			regNumber: doc.regNumber,
@@ -453,6 +469,15 @@ documentCard: {
 описать поля.
 
 ### 5.2 Роуты
+
+Роуты используют типы визы для приведения `request.params` и `request.body` — добавьте импорт в
+`routes.ts`:
+
+```ts
+import type { ApprovalDecision, ApprovalRole } from '../../models/approval.ts';
+```
+
+Дальше — три новых обработчика, их место в конце `registerDocumentRoutes`:
 
 ```ts
 app.post(
