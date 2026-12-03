@@ -52,6 +52,7 @@ TS 6), поэтому каркас `web/` пишется руками по га�
 ```
 sibedge-lab/
   package.json                  workspaces ["api","web"] + скрипты-обёртки
+  eslint.config.js              границы модулей и базовые правила TypeScript
   scripts/dev.mjs               запуск api и web одной командой
   scripts/check-boundaries.mjs  проверка импортов между модулями
   docker-compose.yml            postgres:16 + volume
@@ -82,7 +83,11 @@ sibedge-lab/
 
 - Наружу модуль отдаёт только `public.ts`; `service.ts`, `repository.ts`, `schemas.ts`, `models.ts` из
   других модулей импортировать нельзя. Модели — только через `src/models/index.ts`.
-- Проверка — `npm run check:boundaries`; ESLint не настроен, это долг в README.
+- Границы держат два гейта: `npm run lint` — правило `import/no-restricted-paths` в
+  `eslint.config.js`, ошибка видна в редакторе; `npm run check:boundaries` — скрипт без установки
+  зависимостей. Зоны заданы парами каталогов модулей: новый модуль — новые пары. `npm run lint`
+  проверяет только `api/src/**/*.ts` и `web/src/**/*.ts`; `.svelte`, `api/scripts`, `api/test/e2e`
+  и `scripts/*.mjs` не линтуются.
 - `audit` вызывается только через `audit/public.ts` → `record({documentId, actor, action, payload}, tx)`
   и только в той же транзакции, что и изменение.
 - Статус документа меняет только `documents/service.ts`; `approvals` не читает таблицу `documents`, а
@@ -98,7 +103,8 @@ cp .env.example web/.env       # PUBLIC_API_URL
 npm run db:migrate             # схема; откат — npm run db:migrate:undo:all
 npm run dev                    # api :3000 и web :5173 вместе
 npm run check                  # tsc по api + svelte-check по web
-npm run check:boundaries       # импорты между модулями
+npm run lint                   # ESLint: границы модулей + базовые правила TS
+npm run check:boundaries       # импорты между модулями (без зависимостей)
 npm run types --workspace web  # openapi-typescript → web/src/lib/schema.d.ts
 npm run test:e2e               # 7 сценариев приёмки
 npm run acceptance             # прогон + docs/acceptance-protocol.md
@@ -208,3 +214,11 @@ Camunda в рантайме, Redis, очереди, кэш. Появилось �
   0.6 — без явной зависимости `cookie: 0.6.0` в `web/package.json` падает prerender при `vite build`.
 - **Схемы ответов.** Без `response.content` в OpenAPI типы клиента получаются `undefined` и
   `openapi-typescript` падает на `application/json`.
+- **ESLint и `web/tsconfig.json`.** Он наследует `.svelte-kit/tsconfig.json`, а тот появляется только
+  после `svelte-kit sync`; поэтому тип-резолвер и правило границ включены только для `api/src`.
+  В `web` модулей нет, ей хватает базовых правил.
+- **Версии ESLint.** `eslint-plugin-import` 2.32 поддерживает ESLint до 9.x: `eslint@10` даёт
+  конфликт peer-зависимостей, обновлять только вместе с плагином.
+- **cwd и зоны ESLint.** `import/no-restricted-paths` резолвит относительные `target`/`from` от
+  `process.cwd()`, `project` резолвера — тоже: запуск из `api/` молча пропускал нарушения. Поэтому
+  пути в `eslint.config.js` абсолютные — `fileURLToPath(new URL(…, import.meta.url))`.

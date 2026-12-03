@@ -11,12 +11,17 @@
     "db:migrate:undo:all": "npm run db:migrate:undo:all --workspace api",
     "build": "npm run build --workspace api && npm run build --workspace web",
     "check": "npm run check --workspace api && npm run check --workspace web",
+    "lint": "eslint api/src web/src",
     "test:e2e": "playwright test",
     "acceptance": "npm run acceptance --workspace api",
     "check:boundaries": "node scripts/check-boundaries.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.65.0",
-    "typescript": "5.9.3"
+    "eslint": "9.39.5",
+    "eslint-import-resolver-typescript": "4.4.5",
+    "eslint-plugin-import": "2.32.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
   }
 }
