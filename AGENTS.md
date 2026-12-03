@@ -52,6 +52,7 @@ TS 6), поэтому каркас `web/` пишется руками по га�
 ```
 sibedge-lab/
   package.json                  workspaces ["api","web"] + скрипты-обёртки
+  eslint.config.js              границы модулей и базовые правила TypeScript
   scripts/dev.mjs               запуск api и web одной командой
   scripts/check-boundaries.mjs  проверка импортов между модулями
   docker-compose.yml            postgres:16 + volume
@@ -59,7 +60,7 @@ sibedge-lab/
   playwright.config.ts          testDir ./api/test/e2e
   api/
     config/config.cjs           конфиг sequelize-cli (CommonJS)
-    migrations/                 001…004: documents, versions, approvals, audit
+    migrations/                 001…005: documents, versions, approvals, audit, idempotency
     src/
       app.ts, server.ts         сборка Fastify, listen, проверка env
       platform/                 sequelize.ts, errors.ts
@@ -72,7 +73,6 @@ sibedge-lab/
   web/src/
     routes/                     +page(+page.server), documents/[id], process
     lib/api.ts, lib/types.ts, lib/statuses.ts, lib/schema.d.ts
-  web/static/process.bpmn       копия docs/process.bpmn, её читает /process
   docs/
     PLAN.md, process.bpmn, acceptance-protocol.md, guide/, screenshot.png
   README.md                     три команды запуска, проверки, долги
@@ -82,7 +82,11 @@ sibedge-lab/
 
 - Наружу модуль отдаёт только `public.ts`; `service.ts`, `repository.ts`, `schemas.ts`, `models.ts` из
   других модулей импортировать нельзя. Модели — только через `src/models/index.ts`.
-- Проверка — `npm run check:boundaries`; ESLint не настроен, это долг в README.
+- Границы держат два гейта: `npm run lint` — правило `import/no-restricted-paths` в
+  `eslint.config.js`, ошибка видна в редакторе; `npm run check:boundaries` — скрипт без установки
+  зависимостей. Зоны заданы парами каталогов модулей: новый модуль — новые пары. `npm run lint`
+  проверяет только `api/src/**/*.ts` и `web/src/**/*.ts`; `.svelte`, `api/scripts`, `api/test/e2e`
+  и `scripts/*.mjs` не линтуются.
 - `audit` вызывается только через `audit/public.ts` → `record({documentId, actor, action, payload}, tx)`
   и только в той же транзакции, что и изменение.
 - Статус документа меняет только `documents/service.ts`; `approvals` не читает таблицу `documents`, а
@@ -98,7 +102,8 @@ cp .env.example web/.env       # PUBLIC_API_URL
 npm run db:migrate             # схема; откат — npm run db:migrate:undo:all
 npm run dev                    # api :3000 и web :5173 вместе
 npm run check                  # tsc по api + svelte-check по web
-npm run check:boundaries       # импорты между модулями
+npm run lint                   # ESLint: границы модулей + базовые правила TS
+npm run check:boundaries       # импорты между модулями (без зависимостей)
 npm run types --workspace web  # openapi-typescript → web/src/lib/schema.d.ts
 npm run test:e2e               # 7 сценариев приёмки
 npm run acceptance             # прогон + docs/acceptance-protocol.md
@@ -138,7 +143,9 @@ cwd, корневой `.env` они не видят). API читает env в `s
 Префикс `/api`, ошибки `{code, message}` со статусом 400/404/409, валидация — схемами Fastify (они же
 уходят в OpenAPI). Список эндпоинтов и формы ответов — `docs/PLAN.md` §7. После правки схем —
 `npm run types --workspace web` (API должен быть запущен). Актор берётся из заголовка `x-actor`
-(по умолчанию `user:demo`) — заглушка вместо авторизации, нужна для журнала.
+(по умолчанию `user:demo`) — заглушка вместо авторизации, нужна для журнала. `POST /api/documents`
+принимает необязательный `Idempotency-Key`: повтор с тем же телом возвращает сохранённый ответ с
+`Idempotent-Replayed: true`, с другим — `409 IDEMPOTENCY_KEY_REUSED`.
 
 ## Фронтенд
 
@@ -150,8 +157,8 @@ cwd, корневой `.env` они не видят). API читает env в `s
   гидратацией.
 - Svelte 5: руны (`$props`, `$state`, `$derived`), обработчики-пропсы (`onclick`), `{@render children()}`.
   Синтаксис Svelte 4 (`export let`, `on:click`, `<slot>`) не использовать.
-- `/process` рисует `web/static/process.bpmn` (копию `docs/process.bpmn`) через Viewer из `bpmn-js`;
-  правя модель, обновлять обе копии — `diff docs/process.bpmn web/static/process.bpmn`. id фиксированы:
+- `/process` импортирует `docs/process.bpmn` как строку (`?raw`) и рисует её через Viewer из
+  `bpmn-js`; второй копии нет. id фиксированы:
   `start`, `task_draft`, `task_lawyer`, `task_economist`, `gateway_all_approved`, `task_sign`,
   `end_signed`, `end_rejected`.
   Активный шаг — `canvas.addMarker(id, 'active')`, маппинг в `web/src/lib/statuses.ts`.
@@ -166,9 +173,12 @@ cwd, корневой `.env` они не видят). API читает env в `s
 6. Подпись → «подписан»; повторная подпись и правка → 409 с внятным текстом.
 7. Отклонение с комментарием → «отклонён»; после правки повторная отправка → «на согласовании» с
    чистыми согласованиями.
+8. Два `POST /api/documents` с одним `Idempotency-Key` → один документ и одинаковый `regNumber`, в
+   аудите одна запись `document.created`; другое тело с тем же ключом → 409 `IDEMPOTENCY_KEY_REUSED`.
 
-Те же 7 сценариев прогоняет `api/scripts/acceptance.ts` и пишет протокол
-`docs/acceptance-protocol.md` («шаги → ожидание → результат → дата»). Это имитация ПМИ.
+Те же сценарии прогоняет `api/scripts/acceptance.ts` и пишет протокол
+`docs/acceptance-protocol.md` («шаги → ожидание → результат → дата»). Это имитация ПМИ. Восьмой
+сценарий есть только в нём: заголовка нет в интерфейсе, Playwright проверяет семь.
 
 ## Definition of Done
 
@@ -178,7 +188,7 @@ cwd, корневой `.env` они не видят). API читает env в `s
   `db:migrate:undo:all` + повторный `db:migrate` проходят.
 - [x] `npm run dev` — список, создание и весь цикл согласования проходятся руками.
 - [x] `/docs` и `/docs/json` отдают все эндпоинты из `docs/PLAN.md` §7.
-- [x] `npm run test:e2e` — 7 сценариев зелёные; `npm run acceptance` обновляет протокол (7 из 7).
+- [x] `npm run test:e2e` — 7 сценариев зелёные; `npm run acceptance` обновляет протокол (8 из 8).
 - [x] `/process` рисует схему и подсвечивает текущий шаг.
 - [x] `npm run check` и `npm run check:boundaries` проходят без ошибок.
 - [x] README: три команды запуска и скриншот карточки документа.
@@ -208,3 +218,11 @@ Camunda в рантайме, Redis, очереди, кэш. Появилось �
   0.6 — без явной зависимости `cookie: 0.6.0` в `web/package.json` падает prerender при `vite build`.
 - **Схемы ответов.** Без `response.content` в OpenAPI типы клиента получаются `undefined` и
   `openapi-typescript` падает на `application/json`.
+- **ESLint и `web/tsconfig.json`.** Он наследует `.svelte-kit/tsconfig.json`, а тот появляется только
+  после `svelte-kit sync`; поэтому тип-резолвер и правило границ включены только для `api/src`.
+  В `web` модулей нет, ей хватает базовых правил.
+- **Версии ESLint.** `eslint-plugin-import` 2.32 поддерживает ESLint до 9.x: `eslint@10` даёт
+  конфликт peer-зависимостей, обновлять только вместе с плагином.
+- **cwd и зоны ESLint.** `import/no-restricted-paths` резолвит относительные `target`/`from` от
+  `process.cwd()`, `project` резолвера — тоже: запуск из `api/` молча пропускал нарушения. Поэтому
+  пути в `eslint.config.js` абсолютные — `fileURLToPath(new URL(…, import.meta.url))`.

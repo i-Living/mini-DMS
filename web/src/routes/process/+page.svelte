@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	// Модель живёт в docs/ и подключается как строка: второй копии нет, ошибка пути — ошибка сборки.
+	import xml from '../../../../docs/process.bpmn?raw';
 	import StatusPill from '$lib/components/StatusPill.svelte';
 	import type { PageProps } from './$types';
 
@@ -36,13 +38,7 @@
 
 		(async () => {
 			try {
-				const [{ default: BpmnViewer }, xml] = await Promise.all([
-					import('bpmn-js/lib/Viewer'),
-					fetch('/process.bpmn').then((response) => {
-						if (!response.ok) throw new Error(`Не удалось загрузить схему: ${response.status}`);
-						return response.text();
-					})
-				]);
+				const { default: BpmnViewer } = await import('bpmn-js/lib/Viewer');
 				if (cancelled) return;
 				const instance = new BpmnViewer({ container }) as BpmnViewerInstance;
 				await instance.importXML(xml);

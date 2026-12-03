@@ -1,6 +1,7 @@
-import { QueryTypes } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
 import type { Transaction } from 'sequelize';
-import { Document, DocumentVersion } from '../../models/index.ts';
+import { Document, DocumentVersion, IdempotencyKey } from '../../models/index.ts';
+import type { IdempotencyResponse } from '../../models/idempotencyKey.ts';
 import type { DocumentStatus } from '../../models/document.ts';
 
 export async function nextRegNumber(tx: Transaction): Promise<string> {
@@ -53,4 +54,36 @@ export async function insertVersion(
 	tx: Transaction
 ) {
 	return DocumentVersion.create({ ...input }, { transaction: tx });
+}
+
+export async function findIdempotencyKey(key: string): Promise<IdempotencyKey | null> {
+	return IdempotencyKey.findByPk(key);
+}
+
+/**
+ * Резервирует ключ до выдачи рег-номера: response здесь — заглушка, она живёт только внутри
+ * транзакции и перезаписывается после создания документа.
+ */
+export async function reserveIdempotencyKey(
+	input: { key: string; bodyHash: string },
+	tx: Transaction
+): Promise<void> {
+	await IdempotencyKey.create(
+		{ ...input, response: { id: '', regNumber: '', status: '' } },
+		{ transaction: tx }
+	);
+}
+
+export async function saveIdempotencyResponse(
+	key: string,
+	response: IdempotencyResponse,
+	tx: Transaction
+): Promise<void> {
+	await IdempotencyKey.update({ response }, { where: { key }, transaction: tx });
+}
+
+/** Ретеншен: у таблицы нет TTL; чистка идёт при вставке нового ключа, запросы без заголовка её не запускают. */
+export async function deleteExpiredIdempotencyKeys(tx: Transaction): Promise<void> {
+	const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+	await IdempotencyKey.destroy({ where: { createdAt: { [Op.lt]: cutoff } }, transaction: tx });
 }

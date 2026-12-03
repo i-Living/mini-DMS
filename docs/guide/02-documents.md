@@ -415,6 +415,8 @@ export async function create(
 по умолчанию 1, а отправка на согласование требует «есть версия». Если создавать версию только при
 первой правке, получилась бы версия 2 без версии 1.
 
+На этом этапе у `create` два аргумента. Третий — ключ идемпотентности — появится в дополнении 5.4.
+
 ```ts
 export async function list(status?: Document['status']): Promise<DocumentView[]> {
 	const docs = await repo.listDocuments(status);
@@ -707,6 +709,279 @@ await registerDocumentRoutes(app);
 
 Место — после `setErrorHandler` и `/health`, до `await app.ready()`.
 
+### 5.4 Идемпотентность создания
+
+Повторный `POST /api/documents` — двойной клик, ретрай после обрыва сети — создаёт второй документ:
+регистрационный номер выдаёт последовательность и «сгорает», а в журнале появляется лишний
+`document.created`. Заголовок `Idempotency-Key` это лечит: клиент один раз придумывает ключ и
+повторяет с ним запрос, а сервер узнаёт повтор и отдаёт сохранённый ответ.
+
+Ключ, хеш тела и готовый ответ 201 лежат в отдельной таблице. Миграция — пятая по счёту:
+
+`api/migrations/005-create-idempotency-keys.cjs`
+
+```js
+'use strict';
+
+module.exports = {
+	async up(queryInterface, Sequelize) {
+		await queryInterface.createTable('idempotency_keys', {
+			key: { type: Sequelize.TEXT, primaryKey: true },
+			body_hash: { type: Sequelize.TEXT, allowNull: false },
+			response: { type: Sequelize.JSONB, allowNull: false },
+			created_at: { type: Sequelize.DATE, allowNull: false, defaultValue: Sequelize.fn('now') }
+		});
+
+		// Индекс нужен чистке старых ключей при вставке нового.
+		await queryInterface.addIndex('idempotency_keys', ['created_at']);
+	},
+
+	async down(queryInterface) {
+		await queryInterface.dropTable('idempotency_keys');
+	}
+};
+```
+
+Модель — обычная модель Sequelize; необычно только то, что первичный ключ здесь текст, а не uuid.
+
+`api/src/models/idempotencyKey.ts`
+
+```ts
+import {
+	DataTypes,
+	Model,
+	type CreationOptional,
+	type InferAttributes,
+	type InferCreationAttributes
+} from 'sequelize';
+import { sequelize } from '../platform/sequelize.ts';
+
+/** Сохранённый ответ `POST /api/documents`: повтор с тем же `Idempotency-Key` его не пересоздаёт. */
+export type IdempotencyResponse = { id: string; regNumber: string; status: string };
+
+export class IdempotencyKey extends Model<
+	InferAttributes<IdempotencyKey>,
+	InferCreationAttributes<IdempotencyKey>
+> {
+	declare key: string;
+	declare bodyHash: string;
+	declare response: IdempotencyResponse;
+	declare createdAt: CreationOptional<Date>;
+}
+
+IdempotencyKey.init(
+	{
+		key: { type: DataTypes.TEXT, primaryKey: true },
+		bodyHash: { type: DataTypes.TEXT, allowNull: false },
+		response: { type: DataTypes.JSONB, allowNull: false },
+		createdAt: { type: DataTypes.DATE, allowNull: false }
+	},
+	{ sequelize, tableName: 'idempotency_keys', underscored: true, timestamps: true, updatedAt: false }
+);
+```
+
+В `api/src/models/index.ts` модель добавляется одной строкой импорта и попадает в общий экспорт —
+как остальные, чтобы ассоциации и инициализация шли в одном месте.
+
+Запросы к таблице — в репозитории документов:
+
+`api/src/modules/documents/repository.ts`
+
+```ts
+import { Op } from 'sequelize';
+import { IdempotencyKey } from '../../models/index.ts';
+
+export async function findIdempotencyKey(key: string): Promise<IdempotencyKey | null> {
+	return IdempotencyKey.findByPk(key);
+}
+
+/**
+ * Резервирует ключ до выдачи рег-номера: response здесь — заглушка, она живёт только внутри
+ * транзакции и перезаписывается после создания документа.
+ */
+export async function reserveIdempotencyKey(
+	input: { key: string; bodyHash: string },
+	tx: Transaction
+): Promise<void> {
+	await IdempotencyKey.create(
+		{ ...input, response: { id: '', regNumber: '', status: '' } },
+		{ transaction: tx }
+	);
+}
+
+export async function saveIdempotencyResponse(
+	key: string,
+	response: IdempotencyResponse,
+	tx: Transaction
+): Promise<void> {
+	await IdempotencyKey.update({ response }, { where: { key }, transaction: tx });
+}
+
+/** Ретеншен: у таблицы нет TTL; чистка идёт при вставке нового ключа, запросы без заголовка её не запускают. */
+export async function deleteExpiredIdempotencyKeys(tx: Transaction): Promise<void> {
+	const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+	await IdempotencyKey.destroy({ where: { createdAt: { [Op.lt]: cutoff } }, transaction: tx });
+}
+```
+
+`api/src/modules/documents/service.ts` — `create` получает третий аргумент; вставка ключа идёт в той
+же транзакции, что документ, версия и аудит. Ниже только новые части: `repo`, `audit`, `sequelize`,
+`cannot` и импорт типа `IdempotencyKey` — из 4.2.
+
+```ts
+import { createHash } from 'node:crypto';
+import { UniqueConstraintError } from 'sequelize';
+
+export type CreatedDocument = { id: string; regNumber: string; status: string };
+export type CreateResult = { document: CreatedDocument; replayed: boolean };
+
+/** Рекурсивно сортирует ключи объектов: порядок ключей в теле не влияет на хеш. */
+function canonicalize(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(canonicalize);
+	if (value !== null && typeof value === 'object') {
+		const record = value as Record<string, unknown>;
+		return Object.fromEntries(
+			Object.keys(record)
+				.sort()
+				.map((key) => [key, canonicalize(record[key])])
+		);
+	}
+	return value;
+}
+
+function hashBody(input: Record<string, unknown>): string {
+	return createHash('sha256').update(JSON.stringify(canonicalize(input))).digest('hex');
+}
+
+/** Нарушение unique-индекса именно по ключу идемпотентности, а не по другому полю. */
+function isIdempotencyKeyConflict(error: unknown): boolean {
+	if (!(error instanceof UniqueConstraintError)) return false;
+	const constraint = (error.parent as { constraint?: string } | undefined)?.constraint;
+	return error.fields?.key !== undefined || constraint === 'idempotency_keys_pkey';
+}
+
+function replay(saved: IdempotencyKey, bodyHash: string): CreatedDocument {
+	if (saved.bodyHash !== bodyHash) {
+		cannot('IDEMPOTENCY_KEY_REUSED', 'Idempotency-Key уже использован с другим телом запроса');
+	}
+	return saved.response;
+}
+
+export async function create(
+	input: { title: string },
+	actor: string,
+	idempotencyKey?: string
+): Promise<CreateResult> {
+	const bodyHash = hashBody(input);
+	if (!idempotencyKey) {
+		return { document: await insertDocument(input, actor, null), replayed: false };
+	}
+
+	const saved = await repo.findIdempotencyKey(idempotencyKey);
+	if (saved) return { document: replay(saved, bodyHash), replayed: true };
+
+	try {
+		return {
+			document: await insertDocument(input, actor, { key: idempotencyKey, bodyHash }),
+			replayed: false
+		};
+	} catch (error) {
+		// Гонка: параллельный запрос вставил тот же ключ первым. Его транзакция уже закоммичена
+		// (иначе unique-индекс не сработал бы), поэтому остаётся прочитать сохранённый ответ.
+		if (isIdempotencyKeyConflict(error)) {
+			const raced = await repo.findIdempotencyKey(idempotencyKey);
+			if (raced) return { document: replay(raced, bodyHash), replayed: true };
+		}
+		throw error;
+	}
+}
+
+async function insertDocument(
+	input: { title: string },
+	actor: string,
+	key: { key: string; bodyHash: string } | null
+): Promise<CreatedDocument> {
+	const doc = await sequelize.transaction(async (t) => {
+		// Ключ резервируется до выдачи рег-номера: проигравший в гонке падает здесь, не потратив номер.
+		if (key) {
+			await repo.deleteExpiredIdempotencyKeys(t);
+			await repo.reserveIdempotencyKey(key, t);
+		}
+		const created = await repo.createDocument(input, t);
+		await repo.insertVersion({ documentId: created.id, version: 1, body: '' }, t);
+		await audit.record(
+			{ documentId: created.id, actor, action: 'document.created', payload: { title: input.title } },
+			t
+		);
+		if (key) {
+			await repo.saveIdempotencyResponse(
+				key.key,
+				{ id: created.id, regNumber: created.regNumber, status: created.status },
+				t
+			);
+		}
+		return created;
+	});
+	return { id: doc.id, regNumber: doc.regNumber, status: doc.status };
+}
+```
+
+Заголовок объявляется в схеме роута — Fastify валидирует длину и выводит заголовок в OpenAPI:
+
+```ts
+schema: {
+	tags: ['documents'],
+	headers: {
+		type: 'object',
+		properties: {
+			'idempotency-key': { type: 'string', minLength: 1, maxLength: 128 }
+		}
+	},
+	body: documentSchemas.createDocumentBody,
+	// …
+},
+async (request, reply) => {
+	const key = request.headers['idempotency-key'];
+	const { document: created, replayed } = await documents.create(
+		request.body as { title: string },
+		actorOf(request),
+		typeof key === 'string' ? key : undefined
+	);
+	if (replayed) reply.header('idempotent-replayed', 'true');
+	return reply.status(201).send(created);
+}
+```
+
+Заголовок ответа объявлен и в схеме ответа — он виден в OpenAPI рядом с телом:
+
+```ts
+201: {
+	type: 'object',
+	required: ['id', 'regNumber', 'status'],
+	headers: { 'idempotent-replayed': { type: 'string' } },
+	properties: { /* id, regNumber, status */ }
+}
+```
+
+Как это читается:
+
+- **Заголовка нет** — прежний путь, документ создаётся как раньше.
+- **Ключ есть, тело то же** — `create` находит строку по ключу, сверяет sha256 канонического JSON
+  (ключи сортируются рекурсивно, порядок в теле не важен) и возвращает сохранённый ответ 201 с
+  заголовком `Idempotent-Replayed: true`. Документ, версия и аудит не создаются, поэтому
+  `document.created` остаётся одна.
+- **Ключ есть, тело другое** — `409 IDEMPOTENCY_KEY_REUSED`: ключ уже связан с другим запросом, и
+  тихо отдать чужой ответ было бы хуже ошибки.
+- **Гонка** — оба запроса не нашли ключ и оба начали транзакцию. Ключ резервируется **первым**, до
+  `nextval`: второй запрос падает на primary key, уже не потратив регистрационный номер. Ошибка
+  ловится **вне** `sequelize.transaction`: внутри неё Postgres уже пометил транзакцию aborted, и
+  следующий `SELECT` вернул бы `25P02`. После отката сохранённый ответ читается заново.
+- **Чистка** — строки старше суток удаляются перед вставкой нового ключа, в той же транзакции.
+  Запросы без заголовка чистку не запускают; отдельного крона в проекте нет.
+
+Одной проверки «прочитать перед вставкой» мало: между `SELECT` и `INSERT` есть окно, и два
+параллельных запроса пройдут её одновременно. Гонку закрывает именно unique-индекс первичного ключа.
+
 ---
 
 ## 6. Проверка
@@ -787,6 +1062,34 @@ curl -s 'localhost:3000/api/documents?status=draft'
 # [{"id":"…","regNumber":"СЭД-2026-000002","title":"Приказ о регламенте","status":"draft","currentVersion":2,"waitingFor":[]}]
 ```
 
+### 6.6 Идемпотентность
+
+```bash
+key="demo-$(date +%s)"
+curl -s -X POST localhost:3000/api/documents \
+  -H 'content-type: application/json' -H "Idempotency-Key: $key" \
+  -d '{"title":"Документ с ключом"}'
+# {"id":"…","regNumber":"СЭД-2026-000001","status":"draft"}
+
+# повтор с тем же телом — тот же id и regNumber, в ответе Idempotent-Replayed: true
+curl -s -i -X POST localhost:3000/api/documents \
+  -H 'content-type: application/json' -H "Idempotency-Key: $key" \
+  -d '{"title":"Документ с ключом"}'
+# HTTP/1.1 201 Created
+# idempotent-replayed: true
+# {"id":"…","regNumber":"СЭД-2026-000001","status":"draft"}
+
+# другое тело с тем же ключом — 409
+curl -s -X POST localhost:3000/api/documents \
+  -H 'content-type: application/json' -H "Idempotency-Key: $key" \
+  -d '{"title":"Другое тело"}'
+# {"code":"IDEMPOTENCY_KEY_REUSED","message":"Idempotency-Key уже использован с другим телом запроса"}
+```
+
+Тот же сценарий прогоняет `api/scripts/acceptance.ts` (номер 8): он дополнительно проверяет, что в
+аудите ровно одна запись `document.created`, у повтора есть `Idempotent-Replayed`, а гонка из восьми
+параллельных POST даёт один документ и не сжигает следующие номера последовательности.
+
 ---
 
 ## 7. Грабли этапа
@@ -800,6 +1103,7 @@ curl -s 'localhost:3000/api/documents?status=draft'
 | `undefined` в типах клиента, сгенерированных из OpenAPI | у ответа нет схемы | добавить `response: { 200: … }` |
 | Правка проходит на согласованном документе | проверка статуса забыта в одном из путей | правило живёт в `service.ts`, и только там |
 | После отката транзакции остался аудит | в `record`/`insert` не передан `t` | `{ transaction: t }` в каждом запросе |
+| `25P02 current transaction is aborted` после unique violation | ошибка поймана внутри `sequelize.transaction`, транзакция уже aborted | ловить `UniqueConstraintError` после `await sequelize.transaction(...)` и читать сохранённый ответ заново |
 
 ---
 

@@ -82,7 +82,9 @@ export interface paths {
         post: {
             parameters: {
                 query?: never;
-                header?: never;
+                header?: {
+                    "idempotency-key"?: string;
+                };
                 path?: never;
                 cookie?: never;
             };
@@ -97,6 +99,7 @@ export interface paths {
                 /** @description Default Response */
                 201: {
                     headers: {
+                        "idempotent-replayed"?: string;
                         [name: string]: unknown;
                     };
                     content: {
