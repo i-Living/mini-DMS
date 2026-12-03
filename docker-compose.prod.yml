@@ -1,0 +1,82 @@
+# Прод-стек mini-DMS: образы из GHCR, наружу только петлевые порты под nginx хоста.
+# Запуск: docker compose -f docker-compose.prod.yml --env-file .env up -d
+name: mini-dms
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: mini-dms-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sed}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?не задан POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-sed}
+    volumes:
+      - mini-dms-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-sed} -d ${POSTGRES_DB:-sed}']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # Порт наружу не публикуем: на хосте 5432 занят чужим Postgres.
+    expose:
+      - '5432'
+    logging: *logging
+
+  # Миграции — отдельный сервис: api и web стартуют только после успешной схемы.
+  migrate:
+    image: ${API_IMAGE:?не задан API_IMAGE}:${IMAGE_TAG:-latest}
+    container_name: mini-dms-migrate
+    command: ['npm', 'run', 'db:migrate', '--workspace', 'api']
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-sed}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-sed}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: 'no'
+    logging: *logging
+
+  api:
+    image: ${API_IMAGE:?не задан API_IMAGE}:${IMAGE_TAG:-latest}
+    container_name: mini-dms-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-sed}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-sed}
+      API_PORT: 3000
+    ports:
+      - '127.0.0.1:${API_PORT_HOST:-3001}:3000'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    logging: *logging
+
+  web:
+    image: ${WEB_IMAGE:?не задан WEB_IMAGE}:${IMAGE_TAG:-latest}
+    container_name: mini-dms-web
+    restart: unless-stopped
+    environment:
+      # SSR ходит в API по сети compose: публичный адрес изнутри контейнера недоступен
+      # (на этом VPS hairpin NAT не работает — запрос висит ~21 с).
+      PUBLIC_API_URL: http://api:3000
+      # SvelteKit сверяет Origin form action'ов с этим адресом и доверяет
+      # X-Forwarded-* от nginx хоста.
+      ORIGIN: ${PUBLIC_ORIGIN:?не задан PUBLIC_ORIGIN}
+      PROTOCOL_HEADER: x-forwarded-proto
+      HOST_HEADER: x-forwarded-host
+      PORT: 3000
+      HOST: 0.0.0.0
+    ports:
+      - '127.0.0.1:${WEB_PORT_HOST:-8084}:3000'
+    depends_on:
+      - api
+    logging: *logging
+
+volumes:
+  mini-dms-data:
+    name: mini-dms-data
