@@ -97,7 +97,7 @@
 
 | Симптом | Причина | Лечение |
 |---|---|---|
-| В dev 403 на `/@fs/…/docs/process.bpmn` | Vite не разрешено читать выше корня `web/` | `server.fs.allow: ['..']` в `web/vite.config.ts` |
+| В dev 403 на `/@fs/…/docs/process.bpmn` | Vite не разрешено читать выше корня `web/` | `allow: [fileURLToPath(new URL('../docs', import.meta.url))]` в `web/vite.config.ts` |
 | Подсветки нет, ошибок нет | неверные id в `STATUS_TO_BPMN` | сверить с XML; bpmn-js молча игнорирует неизвестный id |
 | Класс `active` есть, цвет не меняется | CSS без `:global()` или без `!important` | правило из главы 06 |
 | `no process or collaboration to display` | в XML нет `<bpmn:process>` | проверить модель |

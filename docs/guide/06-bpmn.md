@@ -464,7 +464,7 @@ XML модели — обычная строка, `window` ей не нужен,
 |---|---|---|
 | `ReferenceError: window is not defined` при загрузке `/process` | `bpmn-js` импортирован на верхнем уровне | импорт внутри `onMount` |
 | Ошибка сборки «Could not resolve … docs/process.bpmn» | неверный путь `?raw`-импорта | проверить путь от `+page.svelte` до `docs/` |
-| В dev 403 на `/@fs/…/docs/process.bpmn` | Vite не разрешено читать выше корня `web/` | `server.fs.allow: ['..']` в `web/vite.config.ts` |
+| В dev 403 на `/@fs/…/docs/process.bpmn` | Vite не разрешено читать выше корня `web/` | `allow: [fileURLToPath(new URL('../docs', import.meta.url))]` в `web/vite.config.ts` |
 | Подсветки нет | в `addMarker` переданы чужие id | сверить с `docs/process.bpmn` |
 | Класс есть, цвет не меняется | правило без `:global()` или без `!important` | как в примере выше |
 | Схема вылезает за контейнер | нет высоты у контейнера | `h-[420px]` и `zoom('fit-viewport')` |
