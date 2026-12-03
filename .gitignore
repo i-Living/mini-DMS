@@ -21,3 +21,6 @@ coverage/
 *.log
 .DS_Store
 .idea/
+
+# дизайн
+designs
