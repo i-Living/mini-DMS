@@ -1,4 +1,4 @@
-import type { DocumentStatus } from './types';
+import type { ApprovalDecision, ApprovalRole, DocumentStatus } from './types';
 
 export const DOCUMENT_STATUSES: DocumentStatus[] = [
 	'draft',
@@ -16,7 +16,15 @@ export const STATUS_TITLES: Record<DocumentStatus, string> = {
 	signed: 'подписан'
 };
 
-export const ROLE_TITLES: Record<'lawyer' | 'economist', string> = {
+export const APPROVAL_ROLES: ApprovalRole[] = ['lawyer', 'economist'];
+
+export const ROLE_TITLES: Record<ApprovalRole, string> = {
 	lawyer: 'юрист',
 	economist: 'экономист'
+};
+
+export const DECISION_TITLES: Record<ApprovalDecision, string> = {
+	pending: 'ожидает',
+	approved: 'согласовано',
+	rejected: 'отклонено'
 };

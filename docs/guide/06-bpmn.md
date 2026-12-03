@@ -236,7 +236,17 @@ export const load: PageServerLoad = async ({ url }) => {
 
 Страница работает и без `documentId` — просто показывает схему без подсветки.
 
-Теперь верните пункт меню, убранный в главе 04 (до появления маршрута он вёл на 404):
+Теперь верните две ссылки, убранные до появления маршрута (в меню и в шапке карточки):
+
+```svelte
+<!-- web/src/routes/documents/[id]/+page.svelte -->
+<p class="mt-1 text-sm text-gray-600" data-testid="meta">
+	Статус: <strong data-testid="status">{STATUS_TITLES[doc.status]}</strong>, версия {doc.currentVersion}
+	· <a class="text-blue-700" href="/process?documentId={doc.id}">показать процесс</a>
+</p>
+```
+
+И пункт меню, убранный в главе 04:
 
 ```svelte
 <nav class="mx-auto flex max-w-5xl gap-4 p-3 text-sm">
