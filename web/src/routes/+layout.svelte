@@ -56,7 +56,7 @@
 			? health
 			: path.startsWith('/documents')
 				? `api ${apiHost} · документ ${pageData.document?.regNumber ?? '—'}`
-				: 'docs/process.bpmn · approval_process · 9 элементов'
+				: 'docs/process.bpmn · approval_process · 8 элементов'
 	);
 	const statusRight = $derived(
 		path === '/'
