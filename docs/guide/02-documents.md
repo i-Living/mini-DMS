@@ -795,14 +795,29 @@ export async function findIdempotencyKey(key: string): Promise<IdempotencyKey | 
 	return IdempotencyKey.findByPk(key);
 }
 
-export async function saveIdempotencyKey(
-	input: { key: string; bodyHash: string; response: IdempotencyResponse },
+/**
+ * Резервирует ключ до выдачи рег-номера: response здесь — заглушка, она живёт только внутри
+ * транзакции и перезаписывается после создания документа.
+ */
+export async function reserveIdempotencyKey(
+	input: { key: string; bodyHash: string },
 	tx: Transaction
 ): Promise<void> {
-	await IdempotencyKey.create({ ...input }, { transaction: tx });
+	await IdempotencyKey.create(
+		{ ...input, response: { id: '', regNumber: '', status: '' } },
+		{ transaction: tx }
+	);
 }
 
-/** Ретеншен: у таблицы нет TTL, ключи старше суток убираются при каждой записи нового. */
+export async function saveIdempotencyResponse(
+	key: string,
+	response: IdempotencyResponse,
+	tx: Transaction
+): Promise<void> {
+	await IdempotencyKey.update({ response }, { where: { key }, transaction: tx });
+}
+
+/** Ретеншен: у таблицы нет TTL; чистка идёт при вставке нового ключа, запросы без заголовка её не запускают. */
 export async function deleteExpiredIdempotencyKeys(tx: Transaction): Promise<void> {
 	const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
 	await IdempotencyKey.destroy({ where: { createdAt: { [Op.lt]: cutoff } }, transaction: tx });
@@ -818,22 +833,31 @@ import { createHash } from 'node:crypto';
 import { UniqueConstraintError } from 'sequelize';
 
 export type CreatedDocument = { id: string; regNumber: string; status: string };
+export type CreateResult = { document: CreatedDocument; replayed: boolean };
 
-/** sha256 канонического JSON: ключи верхнего уровня отсортированы, порядок в теле не важен. */
+/** Рекурсивно сортирует ключи объектов: порядок ключей в теле не влияет на хеш. */
+function canonicalize(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(canonicalize);
+	if (value !== null && typeof value === 'object') {
+		const record = value as Record<string, unknown>;
+		return Object.fromEntries(
+			Object.keys(record)
+				.sort()
+				.map((key) => [key, canonicalize(record[key])])
+		);
+	}
+	return value;
+}
+
 function hashBody(input: Record<string, unknown>): string {
-	const canonical = Object.fromEntries(
-		Object.keys(input)
-			.sort()
-			.map((key) => [key, input[key]])
-	);
-	return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+	return createHash('sha256').update(JSON.stringify(canonicalize(input))).digest('hex');
 }
 
 /** Нарушение unique-индекса именно по ключу идемпотентности, а не по другому полю. */
 function isIdempotencyKeyConflict(error: unknown): boolean {
 	if (!(error instanceof UniqueConstraintError)) return false;
-	const constraint = (error.parent as { constraint?: string }).constraint;
-	return 'key' in error.fields || constraint === 'idempotency_keys_pkey';
+	const constraint = (error.parent as { constraint?: string } | undefined)?.constraint;
+	return error.fields?.key !== undefined || constraint === 'idempotency_keys_pkey';
 }
 
 function replay(saved: IdempotencyKey, bodyHash: string): CreatedDocument {
@@ -847,21 +871,26 @@ export async function create(
 	input: { title: string },
 	actor: string,
 	idempotencyKey?: string
-): Promise<CreatedDocument> {
+): Promise<CreateResult> {
 	const bodyHash = hashBody(input);
-	if (!idempotencyKey) return insertDocument(input, actor, null);
+	if (!idempotencyKey) {
+		return { document: await insertDocument(input, actor, null), replayed: false };
+	}
 
 	const saved = await repo.findIdempotencyKey(idempotencyKey);
-	if (saved) return replay(saved, bodyHash);
+	if (saved) return { document: replay(saved, bodyHash), replayed: true };
 
 	try {
-		return await insertDocument(input, actor, { key: idempotencyKey, bodyHash });
+		return {
+			document: await insertDocument(input, actor, { key: idempotencyKey, bodyHash }),
+			replayed: false
+		};
 	} catch (error) {
 		// Гонка: параллельный запрос вставил тот же ключ первым. Его транзакция уже закоммичена
 		// (иначе unique-индекс не сработал бы), поэтому остаётся прочитать сохранённый ответ.
 		if (isIdempotencyKeyConflict(error)) {
 			const raced = await repo.findIdempotencyKey(idempotencyKey);
-			if (raced) return replay(raced, bodyHash);
+			if (raced) return { document: replay(raced, bodyHash), replayed: true };
 		}
 		throw error;
 	}
@@ -873,6 +902,11 @@ async function insertDocument(
 	key: { key: string; bodyHash: string } | null
 ): Promise<CreatedDocument> {
 	const doc = await sequelize.transaction(async (t) => {
+		// Ключ резервируется до выдачи рег-номера: проигравший в гонке падает здесь, не потратив номер.
+		if (key) {
+			await repo.deleteExpiredIdempotencyKeys(t);
+			await repo.reserveIdempotencyKey(key, t);
+		}
 		const created = await repo.createDocument(input, t);
 		await repo.insertVersion({ documentId: created.id, version: 1, body: '' }, t);
 		await audit.record(
@@ -880,9 +914,9 @@ async function insertDocument(
 			t
 		);
 		if (key) {
-			await repo.deleteExpiredIdempotencyKeys(t);
-			await repo.saveIdempotencyKey(
-				{ ...key, response: { id: created.id, regNumber: created.regNumber, status: created.status } },
+			await repo.saveIdempotencyResponse(
+				key.key,
+				{ id: created.id, regNumber: created.regNumber, status: created.status },
 				t
 			);
 		}
@@ -908,28 +942,42 @@ schema: {
 },
 async (request, reply) => {
 	const key = request.headers['idempotency-key'];
-	const created = await documents.create(
+	const { document: created, replayed } = await documents.create(
 		request.body as { title: string },
 		actorOf(request),
 		typeof key === 'string' ? key : undefined
 	);
+	if (replayed) reply.header('idempotent-replayed', 'true');
 	return reply.status(201).send(created);
+}
+```
+
+Заголовок ответа объявлен и в схеме ответа — он виден в OpenAPI рядом с телом:
+
+```ts
+201: {
+	type: 'object',
+	required: ['id', 'regNumber', 'status'],
+	headers: { 'idempotent-replayed': { type: 'string' } },
+	properties: { /* id, regNumber, status */ }
 }
 ```
 
 Как это читается:
 
 - **Заголовка нет** — прежний путь, документ создаётся как раньше.
-- **Ключ есть, тело то же** — `create` находит строку по ключу, сверяет sha256 канонического JSON и
-  возвращает сохранённый ответ 201. Документ, версия и аудит не создаются, поэтому
+- **Ключ есть, тело то же** — `create` находит строку по ключу, сверяет sha256 канонического JSON
+  (ключи сортируются рекурсивно, порядок в теле не важен) и возвращает сохранённый ответ 201 с
+  заголовком `Idempotent-Replayed: true`. Документ, версия и аудит не создаются, поэтому
   `document.created` остаётся одна.
 - **Ключ есть, тело другое** — `409 IDEMPOTENCY_KEY_REUSED`: ключ уже связан с другим запросом, и
   тихо отдать чужой ответ было бы хуже ошибки.
-- **Гонка** — оба запроса не нашли ключ и оба начали транзакцию. Второй падает на primary key;
-  ошибка ловится **вне** `sequelize.transaction`: внутри неё Postgres уже пометил транзакцию
-  aborted, и следующий `SELECT` вернул бы `25P02`. После отката сохранённый ответ читается заново.
+- **Гонка** — оба запроса не нашли ключ и оба начали транзакцию. Ключ резервируется **первым**, до
+  `nextval`: второй запрос падает на primary key, уже не потратив регистрационный номер. Ошибка
+  ловится **вне** `sequelize.transaction`: внутри неё Postgres уже пометил транзакцию aborted, и
+  следующий `SELECT` вернул бы `25P02`. После отката сохранённый ответ читается заново.
 - **Чистка** — строки старше суток удаляются перед вставкой нового ключа, в той же транзакции.
-  Отдельного крона в проекте нет.
+  Запросы без заголовка чистку не запускают; отдельного крона в проекте нет.
 
 Одной проверки «прочитать перед вставкой» мало: между `SELECT` и `INSERT` есть окно, и два
 параллельных запроса пройдут её одновременно. Гонку закрывает именно unique-индекс первичного ключа.
@@ -1023,10 +1071,12 @@ curl -s -X POST localhost:3000/api/documents \
   -d '{"title":"Документ с ключом"}'
 # {"id":"…","regNumber":"СЭД-2026-000001","status":"draft"}
 
-# повтор с тем же телом — тот же id и regNumber, второй документ не создан
-curl -s -X POST localhost:3000/api/documents \
+# повтор с тем же телом — тот же id и regNumber, в ответе Idempotent-Replayed: true
+curl -s -i -X POST localhost:3000/api/documents \
   -H 'content-type: application/json' -H "Idempotency-Key: $key" \
   -d '{"title":"Документ с ключом"}'
+# HTTP/1.1 201 Created
+# idempotent-replayed: true
 # {"id":"…","regNumber":"СЭД-2026-000001","status":"draft"}
 
 # другое тело с тем же ключом — 409
@@ -1037,7 +1087,8 @@ curl -s -X POST localhost:3000/api/documents \
 ```
 
 Тот же сценарий прогоняет `api/scripts/acceptance.ts` (номер 8): он дополнительно проверяет, что в
-аудите ровно одна запись `document.created`.
+аудите ровно одна запись `document.created`, у повтора есть `Idempotent-Replayed`, а гонка из восьми
+параллельных POST даёт один документ и не сжигает следующие номера последовательности.
 
 ---
 

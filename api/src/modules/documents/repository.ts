@@ -60,14 +60,29 @@ export async function findIdempotencyKey(key: string): Promise<IdempotencyKey | 
 	return IdempotencyKey.findByPk(key);
 }
 
-export async function saveIdempotencyKey(
-	input: { key: string; bodyHash: string; response: IdempotencyResponse },
+/**
+ * Резервирует ключ до выдачи рег-номера: response здесь — заглушка, она живёт только внутри
+ * транзакции и перезаписывается после создания документа.
+ */
+export async function reserveIdempotencyKey(
+	input: { key: string; bodyHash: string },
 	tx: Transaction
 ): Promise<void> {
-	await IdempotencyKey.create({ ...input }, { transaction: tx });
+	await IdempotencyKey.create(
+		{ ...input, response: { id: '', regNumber: '', status: '' } },
+		{ transaction: tx }
+	);
 }
 
-/** Ретеншен: у таблицы нет TTL, ключи старше суток убираются при каждой записи нового. */
+export async function saveIdempotencyResponse(
+	key: string,
+	response: IdempotencyResponse,
+	tx: Transaction
+): Promise<void> {
+	await IdempotencyKey.update({ response }, { where: { key }, transaction: tx });
+}
+
+/** Ретеншен: у таблицы нет TTL; чистка идёт при вставке нового ключа, запросы без заголовка её не запускают. */
 export async function deleteExpiredIdempotencyKeys(tx: Transaction): Promise<void> {
 	const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
 	await IdempotencyKey.destroy({ where: { createdAt: { [Op.lt]: cutoff } }, transaction: tx });

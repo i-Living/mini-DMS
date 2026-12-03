@@ -19,26 +19,35 @@ export type DocumentView = {
 };
 
 export type CreatedDocument = { id: string; regNumber: string; status: string };
+export type CreateResult = { document: CreatedDocument; replayed: boolean };
 
 function cannot(code: string, message: string, statusCode = 409): never {
 	throw new AppError(code, message, statusCode);
 }
 
-/** sha256 канонического JSON: ключи верхнего уровня отсортированы, порядок в теле не важен. */
+/** Рекурсивно сортирует ключи объектов: порядок ключей в теле не влияет на хеш. */
+function canonicalize(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(canonicalize);
+	if (value !== null && typeof value === 'object') {
+		const record = value as Record<string, unknown>;
+		return Object.fromEntries(
+			Object.keys(record)
+				.sort()
+				.map((key) => [key, canonicalize(record[key])])
+		);
+	}
+	return value;
+}
+
 function hashBody(input: Record<string, unknown>): string {
-	const canonical = Object.fromEntries(
-		Object.keys(input)
-			.sort()
-			.map((key) => [key, input[key]])
-	);
-	return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+	return createHash('sha256').update(JSON.stringify(canonicalize(input))).digest('hex');
 }
 
 /** Нарушение unique-индекса именно по ключу идемпотентности, а не по другому полю. */
 function isIdempotencyKeyConflict(error: unknown): boolean {
 	if (!(error instanceof UniqueConstraintError)) return false;
-	const constraint = (error.parent as { constraint?: string }).constraint;
-	return 'key' in error.fields || constraint === 'idempotency_keys_pkey';
+	const constraint = (error.parent as { constraint?: string } | undefined)?.constraint;
+	return error.fields?.key !== undefined || constraint === 'idempotency_keys_pkey';
 }
 
 function replay(saved: IdempotencyKey, bodyHash: string): CreatedDocument {
@@ -52,21 +61,26 @@ export async function create(
 	input: { title: string },
 	actor: string,
 	idempotencyKey?: string
-): Promise<CreatedDocument> {
+): Promise<CreateResult> {
 	const bodyHash = hashBody(input);
-	if (!idempotencyKey) return insertDocument(input, actor, null);
+	if (!idempotencyKey) {
+		return { document: await insertDocument(input, actor, null), replayed: false };
+	}
 
 	const saved = await repo.findIdempotencyKey(idempotencyKey);
-	if (saved) return replay(saved, bodyHash);
+	if (saved) return { document: replay(saved, bodyHash), replayed: true };
 
 	try {
-		return await insertDocument(input, actor, { key: idempotencyKey, bodyHash });
+		return {
+			document: await insertDocument(input, actor, { key: idempotencyKey, bodyHash }),
+			replayed: false
+		};
 	} catch (error) {
 		// Гонка: параллельный запрос вставил тот же ключ первым. Его транзакция уже закоммичена
 		// (иначе unique-индекс не сработал бы), поэтому остаётся прочитать сохранённый ответ.
 		if (isIdempotencyKeyConflict(error)) {
 			const raced = await repo.findIdempotencyKey(idempotencyKey);
-			if (raced) return replay(raced, bodyHash);
+			if (raced) return { document: replay(raced, bodyHash), replayed: true };
 		}
 		throw error;
 	}
@@ -78,6 +92,11 @@ async function insertDocument(
 	key: { key: string; bodyHash: string } | null
 ): Promise<CreatedDocument> {
 	const doc = await sequelize.transaction(async (t) => {
+		// Ключ резервируется до выдачи рег-номера: проигравший в гонке падает здесь, не потратив номер.
+		if (key) {
+			await repo.deleteExpiredIdempotencyKeys(t);
+			await repo.reserveIdempotencyKey(key, t);
+		}
 		const created = await repo.createDocument(input, t);
 		await repo.insertVersion({ documentId: created.id, version: 1, body: '' }, t);
 		await audit.record(
@@ -85,9 +104,9 @@ async function insertDocument(
 			t
 		);
 		if (key) {
-			await repo.deleteExpiredIdempotencyKeys(t);
-			await repo.saveIdempotencyKey(
-				{ ...key, response: { id: created.id, regNumber: created.regNumber, status: created.status } },
+			await repo.saveIdempotencyResponse(
+				key.key,
+				{ id: created.id, regNumber: created.regNumber, status: created.status },
 				t
 			);
 		}

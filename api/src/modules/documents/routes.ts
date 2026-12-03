@@ -50,6 +50,7 @@ export async function registerDocumentRoutes(app: FastifyInstance): Promise<void
 					201: {
 						type: 'object',
 						required: ['id', 'regNumber', 'status'],
+						headers: { 'idempotent-replayed': { type: 'string' } },
 						properties: {
 							id: { type: 'string' },
 							regNumber: { type: 'string' },
@@ -62,11 +63,12 @@ export async function registerDocumentRoutes(app: FastifyInstance): Promise<void
 		},
 		async (request, reply) => {
 			const key = request.headers['idempotency-key'];
-			const created = await documents.create(
+			const { document: created, replayed } = await documents.create(
 				request.body as { title: string },
 				actorOf(request),
 				typeof key === 'string' ? key : undefined
 			);
+			if (replayed) reply.header('idempotent-replayed', 'true');
 			return reply.status(201).send(created);
 		}
 	);

@@ -99,6 +99,7 @@ export interface paths {
                 /** @description Default Response */
                 201: {
                     headers: {
+                        "idempotent-replayed"?: string;
                         [name: string]: unknown;
                     };
                     content: {
