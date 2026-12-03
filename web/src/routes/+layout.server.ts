@@ -1,4 +1,3 @@
-import { env } from '$env/dynamic/public';
 import { isApiError, listDocuments } from '$lib/api';
 import { DOCUMENT_STATUSES } from '$lib/statuses';
 import type { DocumentStatus, DocumentSummary } from '$lib/types';
@@ -32,7 +31,6 @@ export const load: LayoutServerLoad = async () => {
 			waiting: documents.filter((doc) => doc.waitingFor.length > 0).length,
 			byStatus
 		},
-		countsError,
-		apiUrl: env.PUBLIC_API_URL ?? ''
+		countsError
 	};
 };

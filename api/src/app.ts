@@ -6,7 +6,7 @@ import { AppError } from './platform/errors.ts';
 import { registerDocumentRoutes } from './modules/documents/routes.ts';
 
 export async function buildApp() {
-	const app = Fastify({ logger: true });
+	const app = Fastify({ logger: true, trustProxy: true });
 
 	await app.register(cors, { origin: 'http://localhost:5173' });
 	await app.register(swagger, {
@@ -28,10 +28,26 @@ export async function buildApp() {
 		if (status >= 400 && status < 500) {
 			// Детали — в лог, пользователю один понятный текст.
 			app.log.info({ validation: error.message }, 'ошибка запроса');
+			if (status === 413) {
+				return reply
+					.status(413)
+					.send({ code: 'PAYLOAD_TOO_LARGE', message: 'Тело запроса слишком большое' });
+			}
+			if (status === 415) {
+				return reply
+					.status(415)
+					.send({ code: 'UNSUPPORTED_MEDIA_TYPE', message: 'Неподдерживаемый тип тела запроса' });
+			}
+			if (status === 429) {
+				return reply
+					.status(429)
+					.send({ code: 'RATE_LIMITED', message: 'Слишком много запросов' });
+			}
 			return reply.status(400).send({ code: 'VALIDATION_ERROR', message: 'Некорректные данные запроса' });
 		}
-		const message = error instanceof Error ? error.message : 'Внутренняя ошибка сервера';
-		return reply.status(500).send({ code: 'INTERNAL_ERROR', message });
+		// Внутренние детали (хост БД, SQL, пути) — только в лог, наружу стабильный текст.
+		app.log.error({ err: error }, 'внутренняя ошибка сервера');
+		return reply.status(500).send({ code: 'INTERNAL_ERROR', message: 'Внутренняя ошибка сервера' });
 	});
 
 	// Без этого Fastify отвечает 404 в своём формате, без поля code.

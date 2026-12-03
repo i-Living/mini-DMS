@@ -37,7 +37,7 @@ export const documentSchemas = {
 		type: 'object',
 		required: ['body'],
 		additionalProperties: false,
-		properties: { body: { type: 'string', minLength: 1 } }
+		properties: { body: { type: 'string', minLength: 1, maxLength: 100_000 } }
 	},
 	decisionBody: {
 		type: 'object',

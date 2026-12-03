@@ -1,11 +1,24 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { AppError } from '../../platform/errors.ts';
 import * as documents from './public.ts';
 import { documentSchemas } from './schemas.ts';
 import type { ApprovalDecision, ApprovalRole } from '../../models/approval.ts';
 
+const MAX_ACTOR_LENGTH = 64;
+const FORBIDDEN_ACTOR_CHARS = /[\u0000-\u001f\u007f]/;
+
 function actorOf(request: FastifyRequest): string {
 	const header = request.headers['x-actor'];
-	return typeof header === 'string' && header.length > 0 ? header : 'user:demo';
+	if (typeof header !== 'string' || header.trim() === '') return 'user:demo';
+	const actor = header.trim();
+	if (actor.length > MAX_ACTOR_LENGTH || FORBIDDEN_ACTOR_CHARS.test(actor)) {
+		throw new AppError(
+			'INVALID_ACTOR',
+			'Заголовок x-actor: не длиннее 64 символов и без управляющих символов',
+			400
+		);
+	}
+	return actor;
 }
 
 export async function registerDocumentRoutes(app: FastifyInstance): Promise<void> {
