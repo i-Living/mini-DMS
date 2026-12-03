@@ -11,6 +11,10 @@
 <main class="mx-auto max-w-5xl p-6">
 	<h1 class="text-2xl font-bold">Документы</h1>
 
+	{#if form?.error}
+		<p class="mt-4 text-red-600" data-testid="form-error">{form.error}</p>
+	{/if}
+
 	<form method="POST" action="?/create" class="mt-4 flex items-end gap-2">
 		<label class="flex flex-col text-sm">
 			Название
@@ -18,8 +22,9 @@
 		</label>
 		<button class="rounded bg-blue-600 px-3 py-2 text-white" data-testid="create-submit">Создать</button>
 	</form>
-	{#if form?.error}
-		<p class="mt-2 text-red-600" data-testid="form-error">{form.error}</p>
+
+	{#if data.loadError}
+		<p class="mt-4 text-red-600" data-testid="load-error">{data.loadError}</p>
 	{/if}
 
 	<nav class="mt-4 flex gap-3 text-sm">

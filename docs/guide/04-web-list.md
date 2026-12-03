@@ -184,7 +184,6 @@ Tailwind 4 подключается одной строкой. Никакого 
 <header class="border-b bg-gray-50">
 	<nav class="mx-auto flex max-w-5xl gap-4 p-3 text-sm">
 		<a class="font-semibold" href="/">Документы</a>
-		<a href="/process">Схема процесса</a>
 	</nav>
 </header>
 
@@ -193,6 +192,9 @@ Tailwind 4 подключается одной строкой. Никакого 
 
 Это Svelte 5: `let { children } = $props()` и `{@render children()}` вместо `<slot />` из Svelte 4.
 Если написать `export let` или `<slot />`, код не скомпилируется в runes-режиме.
+
+В меню пока только «Документы»: ссылка на схему процесса появится в главе 06 вместе с самой страницей,
+а до тех пор она вела бы на 404.
 
 ### 3.7 `web/.env`
 
@@ -373,7 +375,7 @@ TypeScript укажет на ошибку. Магические строки в 
 import { fail, redirect } from '@sveltejs/kit';
 import { createDocument, isApiError, listDocuments } from '$lib/api';
 import { DOCUMENT_STATUSES } from '$lib/statuses';
-import type { DocumentStatus } from '$lib/types';
+import type { DocumentStatus, CreatedDocument } from '$lib/types';
 import type { Actions, PageServerLoad } from './$types';
 
 function parseStatus(value: string | null): DocumentStatus | undefined {
@@ -382,7 +384,13 @@ function parseStatus(value: string | null): DocumentStatus | undefined {
 
 export const load: PageServerLoad = async ({ url }) => {
 	const status = parseStatus(url.searchParams.get('status'));
-	return { documents: await listDocuments(status), status: status ?? null };
+	try {
+		return { documents: await listDocuments(status), status: status ?? null, loadError: null };
+	} catch (error) {
+		// API недоступен: показываем форму и сообщение, а не страницу с трассировкой.
+		const message = isApiError(error) ? error.message : 'Не удалось связаться с API';
+		return { documents: [], status: status ?? null, loadError: message };
+	}
 };
 
 export const actions: Actions = {
@@ -390,13 +398,17 @@ export const actions: Actions = {
 		const data = await request.formData();
 		const title = String(data.get('title') ?? '').trim();
 		if (title.length < 3) return fail(400, { error: 'Название короче 3 символов', title });
+
+		let created: CreatedDocument;
 		try {
-			const created = await createDocument(title);
-			redirect(303, `/documents/${created.id}`);
+			created = await createDocument(title);
 		} catch (error) {
 			if (isApiError(error)) return fail(error.status, { error: error.message, title });
-			throw error;
+			// Сеть отвалилась до ответа API: документ мог сохраниться, поэтому не повторяем.
+			return fail(503, { error: 'Не удалось связаться с API', title });
 		}
+
+		redirect(303, `/documents/${created.id}`);
 	}
 };
 ```
@@ -408,9 +420,14 @@ export const actions: Actions = {
 - `actions.create` читает форму, валидирует длину **до** похода в API (быстрый ответ без сети);
 - `redirect(303, …)` — «после POST перейди на GET»;
 - `fail(status, data)` возвращает данные, которые в компоненте окажутся в `form`;
+- `load` тоже ловит сбой: если API недоступен, страница покажет пустую таблицу и сообщение, а не
+  трассировку; без этого `POST` вернул бы `fail`, но повторный рендер страницы всё равно упал бы;
 - ошибка API превращается в `fail` с тем же статусом и текстом — так пользователь видит «Документ
   подписан и не может быть изменён», а не «500»; `isApiError` отличает её от остальных ошибок, чтобы
-  настоящий сбой не превратился в «400».
+  настоящий сбой не превратился в «400»;
+- транспортный отказ (`fetch` упал до ответа) обрабатывается отдельно: `503` и тот же заголовок, но
+  POST не повторяется — API мог сохранить документ до обрыва;
+- `redirect` стоит **после** `try`, а не внутри: так его исключение не проходит через `catch` вовсе.
 
 Обратите внимание: `redirect` и `fail` — это **не** исключения для try/catch. `redirect` внутри
 `try` поймать нельзя случайно? Можно — поэтому в SvelteKit `redirect` бросает специальный объект, а
@@ -432,6 +449,10 @@ export const actions: Actions = {
 <main class="mx-auto max-w-5xl p-6">
 	<h1 class="text-2xl font-bold">Документы</h1>
 
+	{#if form?.error}
+		<p class="mt-4 text-red-600" data-testid="form-error">{form.error}</p>
+	{/if}
+
 	<form method="POST" action="?/create" class="mt-4 flex items-end gap-2">
 		<label class="flex flex-col text-sm">
 			Название
@@ -439,8 +460,9 @@ export const actions: Actions = {
 		</label>
 		<button class="rounded bg-blue-600 px-3 py-2 text-white" data-testid="create-submit">Создать</button>
 	</form>
-	{#if form?.error}
-		<p class="mt-2 text-red-600" data-testid="form-error">{form.error}</p>
+
+	{#if data.loadError}
+		<p class="mt-4 text-red-600" data-testid="load-error">{data.loadError}</p>
 	{/if}
 
 	<nav class="mt-4 flex gap-3 text-sm">
@@ -486,7 +508,9 @@ export const actions: Actions = {
 - **`untrack(() => form?.title ?? '')`** — берём начальное значение один раз и не подписываемся на
   изменения `form`;
 - **`{:else}` у `{#each}`** — пустое состояние: при нуле документов в таблице появляется строка
-  «Документов нет», а не голая шапка.
+  «Документов нет», а не голая шапка;
+- **`data.loadError`** — сообщение о недоступном API стоит над фильтрами, рядом с формой, которая
+  продолжает работать.
 
 ---
 
