@@ -2,7 +2,7 @@ import type { Transaction } from 'sequelize';
 import type { ApprovalDecision, ApprovalRole } from '../../models/approval.ts';
 import * as service from './service.ts';
 
-export const ROLES: readonly ApprovalRole[] = ['lawyer', 'economist'];
+export { ROLES } from './repository.ts';
 
 export type Decision = {
 	role: ApprovalRole;

@@ -176,7 +176,7 @@ import type { Transaction } from 'sequelize';
 import type { ApprovalDecision, ApprovalRole } from '../../models/approval.ts';
 import * as service from './service.ts';
 
-export const ROLES: readonly ApprovalRole[] = ['lawyer', 'economist'];
+export { ROLES } from './repository.ts';
 
 export type Decision = {
 	role: ApprovalRole;
@@ -265,7 +265,8 @@ export async function decide(
 	comment: string | null,
 	actor: string
 ) {
-	if (decision === 'rejected' && (!comment || comment.trim() === '')) {
+	const normalizedComment = comment?.trim() ? comment.trim() : null;
+	if (decision === 'rejected' && normalizedComment === null) {
 		cannot('COMMENT_REQUIRED', 'При отклонении комментарий обязателен', 400);
 	}
 	return sequelize.transaction(async (t) => {
@@ -275,7 +276,7 @@ export async function decide(
 			cannot('INVALID_TRANSITION', 'Документ не находится на согласовании');
 		}
 		await approvalsModule.decide(
-			{ documentId: doc.id, version: doc.currentVersion, role, decision, comment },
+			{ documentId: doc.id, version: doc.currentVersion, role, decision, comment: normalizedComment },
 			t
 		);
 
@@ -284,7 +285,7 @@ export async function decide(
 			doc.status = 'rejected';
 			await doc.save({ transaction: t });
 			await audit.record(
-				{ documentId: doc.id, actor, action: 'approval.rejected', payload: { role, comment } },
+				{ documentId: doc.id, actor, action: 'approval.rejected', payload: { role, comment: normalizedComment } },
 				t
 			);
 			await audit.record({ documentId: doc.id, actor, action: 'document.rejected', payload: { role } }, t);
@@ -369,9 +370,14 @@ export async function list(status?: Document['status']): Promise<DocumentView[]>
 		byDoc.set(row.documentId, entries);
 	}
 	return docs.map((doc) => {
-		const waitingFor = (byDoc.get(doc.id) ?? [])
-			.filter((entry) => entry.version === doc.currentVersion)
-			.flatMap((entry) => entry.roles);
+		// Виза ждёт решения только пока документ на согласовании: у отклонённого
+		// вторая виза остаётся pending, но ждать уже нечего.
+		const waitingFor =
+			doc.status === 'on_approval'
+				? (byDoc.get(doc.id) ?? [])
+						.filter((entry) => entry.version === doc.currentVersion)
+						.flatMap((entry) => entry.roles)
+				: [];
 		return {
 			id: doc.id,
 			regNumber: doc.regNumber,
