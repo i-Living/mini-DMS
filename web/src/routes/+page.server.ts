@@ -13,9 +13,9 @@ export const load: PageServerLoad = async ({ url }) => {
 	try {
 		return { documents: await listDocuments(status), status: status ?? null, loadError: null };
 	} catch (error) {
-		// API недоступен: показываем форму и сообщение, а не страницу с трассировкой.
-		const message = isApiError(error) ? error.message : 'Не удалось связаться с API';
-		return { documents: [], status: status ?? null, loadError: message };
+		// Недоступный API приходит как ApiError со статусом 503; остальное — настоящая ошибка.
+		if (isApiError(error)) return { documents: [], status: status ?? null, loadError: error.message };
+		throw error;
 	}
 };
 
@@ -30,8 +30,7 @@ export const actions: Actions = {
 			created = await createDocument(title);
 		} catch (error) {
 			if (isApiError(error)) return fail(error.status, { error: error.message, title });
-			// Сеть отвалилась до ответа API: документ мог сохраниться, поэтому не повторяем.
-			return fail(503, { error: 'Не удалось связаться с API', title });
+			throw error;
 		}
 
 		redirect(303, `/documents/${created.id}`);

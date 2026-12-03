@@ -26,7 +26,16 @@ async function request<T>(path: string, init?: RequestInit & { actor?: string })
 	if (init?.body) headers.set('content-type', 'application/json');
 	if (init?.actor) headers.set('x-actor', init.actor);
 
-	const response = await fetch(new URL(path, baseUrl()), { ...init, headers });
+	const url = new URL(path, baseUrl());
+
+	let response: Response;
+	try {
+		response = await fetch(url, { ...init, headers });
+	} catch {
+		// fetch отклоняется, только когда ответа не было: сеть или недоступный сервер.
+		throw apiError(503, 'NETWORK', 'Не удалось связаться с API');
+	}
+
 	if (!response.ok) {
 		const payload = (await response.json().catch(() => null)) as
 			| { code?: string; message?: string }

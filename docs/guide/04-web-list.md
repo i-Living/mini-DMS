@@ -265,6 +265,10 @@ export type CreatedDocument =
 TypeScript, классы допустимы только у моделей Sequelize. Проверка в вызывающем коде идёт по `name`,
 для этого есть гард `isApiError`.
 
+Транспортный отказ `fetch` (сервер не ответил) тоже превращается в `ApiError` — со статусом `503` и
+кодом `NETWORK`. Вызывающий код не разбирает, сеть это или HTTP-ошибка: обе приходят одинаково.
+А вот отсутствие `PUBLIC_API_URL` — ошибка конфигурации, она пробрасывается как есть и даёт `500`.
+
 ```ts
 import { env } from '$env/dynamic/public';
 import type { CreatedDocument, DocumentCard, DocumentStatus, DocumentSummary } from './types';
@@ -294,7 +298,16 @@ async function request<T>(path: string, init?: RequestInit & { actor?: string })
 	if (init?.body) headers.set('content-type', 'application/json');
 	if (init?.actor) headers.set('x-actor', init.actor);
 
-	const response = await fetch(new URL(path, baseUrl()), { ...init, headers });
+	const url = new URL(path, baseUrl());
+
+	let response: Response;
+	try {
+		response = await fetch(url, { ...init, headers });
+	} catch {
+		// fetch отклоняется, только когда ответа не было: сеть или недоступный сервер.
+		throw apiError(503, 'NETWORK', 'Не удалось связаться с API');
+	}
+
 	if (!response.ok) {
 		const payload = (await response.json().catch(() => null)) as
 			| { code?: string; message?: string }
@@ -387,9 +400,9 @@ export const load: PageServerLoad = async ({ url }) => {
 	try {
 		return { documents: await listDocuments(status), status: status ?? null, loadError: null };
 	} catch (error) {
-		// API недоступен: показываем форму и сообщение, а не страницу с трассировкой.
-		const message = isApiError(error) ? error.message : 'Не удалось связаться с API';
-		return { documents: [], status: status ?? null, loadError: message };
+		// Недоступный API приходит как ApiError со статусом 503; остальное — настоящая ошибка.
+		if (isApiError(error)) return { documents: [], status: status ?? null, loadError: error.message };
+		throw error;
 	}
 };
 
@@ -404,8 +417,7 @@ export const actions: Actions = {
 			created = await createDocument(title);
 		} catch (error) {
 			if (isApiError(error)) return fail(error.status, { error: error.message, title });
-			// Сеть отвалилась до ответа API: документ мог сохраниться, поэтому не повторяем.
-			return fail(503, { error: 'Не удалось связаться с API', title });
+			throw error;
 		}
 
 		redirect(303, `/documents/${created.id}`);
@@ -425,7 +437,7 @@ export const actions: Actions = {
 - ошибка API превращается в `fail` с тем же статусом и текстом — так пользователь видит «Документ
   подписан и не может быть изменён», а не «500»; `isApiError` отличает её от остальных ошибок, чтобы
   настоящий сбой не превратился в «400»;
-- транспортный отказ (`fetch` упал до ответа) обрабатывается отдельно: `503` и тот же заголовок, но
+- транспортный отказ приходит тем же `ApiError` (`503`, `NETWORK`), поэтому отдельной ветки не нужно;
   POST не повторяется — API мог сохранить документ до обрыва;
 - `redirect` стоит **после** `try`, а не внутри: так его исключение не проходит через `catch` вовсе.
 
