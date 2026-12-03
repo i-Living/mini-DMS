@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import importPlugin from 'eslint-plugin-import';
 import tseslint from 'typescript-eslint';
 
@@ -9,39 +10,27 @@ import tseslint from 'typescript-eslint';
  * делать с `no-restricted-imports`. Из `target` нельзя импортировать ничего из `from`, кроме
  * перечисленного в `except` (пути в `except` считаются от `from`).
  *
+ * Пути абсолютные: плагин резолвит относительные зоны от `process.cwd()`, поэтому запуск линтера
+ * из `api/` молча пропускал бы нарушения. `import.meta.url` привязывает зоны к файлу конфига.
+ *
  * Новый модуль — новая пара зон в обе стороны; это осознанная цена явного списка.
  */
+const absolutePath = (path) => fileURLToPath(new URL(path, import.meta.url));
+
+/** Направление «из модуля target нельзя импортировать модуль from, кроме `public.ts`». */
+const zone = (target, from) => ({
+	target: absolutePath(`api/src/modules/${target}`),
+	from: absolutePath(`api/src/modules/${from}`),
+	except: ['./public.ts']
+});
+
 const zones = [
-	{
-		target: './api/src/modules/documents',
-		from: './api/src/modules/approvals',
-		except: ['./public.ts']
-	},
-	{
-		target: './api/src/modules/documents',
-		from: './api/src/modules/audit',
-		except: ['./public.ts']
-	},
-	{
-		target: './api/src/modules/approvals',
-		from: './api/src/modules/documents',
-		except: ['./public.ts']
-	},
-	{
-		target: './api/src/modules/approvals',
-		from: './api/src/modules/audit',
-		except: ['./public.ts']
-	},
-	{
-		target: './api/src/modules/audit',
-		from: './api/src/modules/documents',
-		except: ['./public.ts']
-	},
-	{
-		target: './api/src/modules/audit',
-		from: './api/src/modules/approvals',
-		except: ['./public.ts']
-	}
+	zone('documents', 'approvals'),
+	zone('documents', 'audit'),
+	zone('approvals', 'documents'),
+	zone('approvals', 'audit'),
+	zone('audit', 'documents'),
+	zone('audit', 'approvals')
 ];
 
 export default [
@@ -63,10 +52,10 @@ export default [
 		settings: {
 			// В проекте `nodenext` и относительные импорты с явным `.ts`. Явный путь node-резолвер
 			// находит сам, но без тип-резолвера импорт без расширения не разрешается, и правило
-			// молча пропускает нарушение.
+			// молча пропускает нарушение. Путь к tsconfig — абсолютный по той же причине, что и зоны.
 			'import/resolver': {
 				typescript: {
-					project: './api/tsconfig.json'
+					project: absolutePath('api/tsconfig.json')
 				}
 			}
 		},

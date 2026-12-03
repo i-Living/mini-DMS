@@ -550,6 +550,7 @@ npm run acceptance             # из корня
 `eslint-plugin-import`.
 
 ```js
+import { fileURLToPath } from 'node:url';
 import importPlugin from 'eslint-plugin-import';
 import tseslint from 'typescript-eslint';
 
@@ -561,39 +562,27 @@ import tseslint from 'typescript-eslint';
  * делать с `no-restricted-imports`. Из `target` нельзя импортировать ничего из `from`, кроме
  * перечисленного в `except` (пути в `except` считаются от `from`).
  *
+ * Пути абсолютные: плагин резолвит относительные зоны от `process.cwd()`, поэтому запуск линтера
+ * из `api/` молча пропускал бы нарушения. `import.meta.url` привязывает зоны к файлу конфига.
+ *
  * Новый модуль — новая пара зон в обе стороны; это осознанная цена явного списка.
  */
+const absolutePath = (path) => fileURLToPath(new URL(path, import.meta.url));
+
+/** Направление «из модуля target нельзя импортировать модуль from, кроме `public.ts`». */
+const zone = (target, from) => ({
+	target: absolutePath(`api/src/modules/${target}`),
+	from: absolutePath(`api/src/modules/${from}`),
+	except: ['./public.ts']
+});
+
 const zones = [
-	{
-		target: './api/src/modules/documents',
-		from: './api/src/modules/approvals',
-		except: ['./public.ts']
-	},
-	{
-		target: './api/src/modules/documents',
-		from: './api/src/modules/audit',
-		except: ['./public.ts']
-	},
-	{
-		target: './api/src/modules/approvals',
-		from: './api/src/modules/documents',
-		except: ['./public.ts']
-	},
-	{
-		target: './api/src/modules/approvals',
-		from: './api/src/modules/audit',
-		except: ['./public.ts']
-	},
-	{
-		target: './api/src/modules/audit',
-		from: './api/src/modules/documents',
-		except: ['./public.ts']
-	},
-	{
-		target: './api/src/modules/audit',
-		from: './api/src/modules/approvals',
-		except: ['./public.ts']
-	}
+	zone('documents', 'approvals'),
+	zone('documents', 'audit'),
+	zone('approvals', 'documents'),
+	zone('approvals', 'audit'),
+	zone('audit', 'documents'),
+	zone('audit', 'approvals')
 ];
 
 export default [
@@ -615,10 +604,10 @@ export default [
 		settings: {
 			// В проекте `nodenext` и относительные импорты с явным `.ts`. Явный путь node-резолвер
 			// находит сам, но без тип-резолвера импорт без расширения не разрешается, и правило
-			// молча пропускает нарушение.
+			// молча пропускает нарушение. Путь к tsconfig — абсолютный по той же причине, что и зоны.
 			'import/resolver': {
 				typescript: {
-					project: './api/tsconfig.json'
+					project: absolutePath('api/tsconfig.json')
 				}
 			}
 		},
@@ -640,6 +629,11 @@ export default [
 
 Три модуля × два направления = шесть зон. Плата за явность: новый модуль требует новых пар зон,
 и об этом написано в комментарии к конфигу.
+
+Пути зон абсолютные — `fileURLToPath(new URL(…, import.meta.url))`. Иначе плагин резолвит
+`./api/src/modules/...` от `process.cwd()`: из корня всё работает, а `cd api && npx eslint
+src/modules/documents/routes.ts` с заведомо чужим импортом вернёт 0 — гейт молча пропадёт. Та же
+причина у пути к `tsconfig.json` в резолвере.
 
 Резолвер обязателен, хотя импорт с явным `.ts` узел-резолвер находит и сам: без
 `eslint-import-resolver-typescript` путь без расширения (`../approvals/service`) не разрешается, и
@@ -671,6 +665,9 @@ npm run check:boundaries
 # Нарушены границы модулей:
 #   api/src/modules/documents/routes.ts: импорт ../approvals/service.ts
 ```
+
+То же нарушение из каталога `api/` (`cd api && npx eslint src/modules/documents/routes.ts`) тоже
+даёт ошибку: зоны привязаны к файлу конфига, а не к `cwd`.
 
 Обратная проверка: `import '../approvals/public.ts'` и свой `./repository.ts` проходят оба гейта
 без ошибок. Правило ловит и динамический `import('…')` со строковым путём, но скрипт всё равно
@@ -829,11 +826,15 @@ Env: `DATABASE_URL`, `API_PORT` — у api, `PUBLIC_API_URL` — у web. Нет 
 
 ```bash
 npm run check              # типы api и web
-npm run lint               # ESLint: границы модулей и базовые правила TypeScript
-npm run check:boundaries   # модули не импортируют внутренности друг друга
+npm run lint               # ESLint по api/src и web/src (без .svelte)
+npm run check:boundaries   # границы модулей без npm install
 npm run test:e2e           # 7 сценариев приёмки в браузере (Playwright)
 npm run acceptance         # протокол docs/acceptance-protocol.md, нужен поднятый api
 ```
+
+`npm run lint` проверяет только `api/src/**/*.ts` и `web/src/**/*.ts`: `.svelte`, `api/scripts`,
+`api/test/e2e` и `scripts/*.mjs` в него не входят. Границы держат два гейта: линтер ругается в
+редакторе, `check:boundaries` повторяет запрет без установленных зависимостей.
 
 Приёмка — [docs/acceptance-protocol.md](docs/acceptance-protocol.md): таблица «сценарий → шаги →
 ожидание → результат → дата прогона», собирается скриптом из фактических ответов API.

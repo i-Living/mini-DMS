@@ -22,11 +22,15 @@ Env: `DATABASE_URL`, `API_PORT` — у api, `PUBLIC_API_URL` — у web. Нет 
 
 ```bash
 npm run check              # типы api и web
-npm run lint               # ESLint: границы модулей и базовые правила TypeScript
-npm run check:boundaries   # модули не импортируют внутренности друг друга
+npm run lint               # ESLint по api/src и web/src (без .svelte)
+npm run check:boundaries   # границы модулей без npm install
 npm run test:e2e           # 7 сценариев приёмки в браузере (Playwright)
 npm run acceptance         # протокол docs/acceptance-protocol.md, нужен поднятый api
 ```
+
+`npm run lint` проверяет только `api/src/**/*.ts` и `web/src/**/*.ts`: `.svelte`, `api/scripts`,
+`api/test/e2e` и `scripts/*.mjs` в него не входят. Границы держат два гейта: линтер ругается в
+редакторе, `check:boundaries` повторяет запрет без установленных зависимостей.
 
 Приёмка — [docs/acceptance-protocol.md](docs/acceptance-protocol.md): таблица «сценарий → шаги →
 ожидание → результат → дата прогона», собирается скриптом из фактических ответов API.

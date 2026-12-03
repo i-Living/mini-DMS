@@ -85,7 +85,9 @@ sibedge-lab/
   других модулей импортировать нельзя. Модели — только через `src/models/index.ts`.
 - Границы держат два гейта: `npm run lint` — правило `import/no-restricted-paths` в
   `eslint.config.js`, ошибка видна в редакторе; `npm run check:boundaries` — скрипт без установки
-  зависимостей. Зоны заданы парами каталогов модулей: новый модуль — новые пары.
+  зависимостей. Зоны заданы парами каталогов модулей: новый модуль — новые пары. `npm run lint`
+  проверяет только `api/src/**/*.ts` и `web/src/**/*.ts`; `.svelte`, `api/scripts`, `api/test/e2e`
+  и `scripts/*.mjs` не линтуются.
 - `audit` вызывается только через `audit/public.ts` → `record({documentId, actor, action, payload}, tx)`
   и только в той же транзакции, что и изменение.
 - Статус документа меняет только `documents/service.ts`; `approvals` не читает таблицу `documents`, а
@@ -217,3 +219,6 @@ Camunda в рантайме, Redis, очереди, кэш. Появилось �
   В `web` модулей нет, ей хватает базовых правил.
 - **Версии ESLint.** `eslint-plugin-import` 2.32 поддерживает ESLint до 9.x: `eslint@10` даёт
   конфликт peer-зависимостей, обновлять только вместе с плагином.
+- **cwd и зоны ESLint.** `import/no-restricted-paths` резолвит относительные `target`/`from` от
+  `process.cwd()`, `project` резолвера — тоже: запуск из `api/` молча пропускал нарушения. Поэтому
+  пути в `eslint.config.js` абсолютные — `fileURLToPath(new URL(…, import.meta.url))`.
