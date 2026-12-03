@@ -60,6 +60,7 @@
 							<input type="hidden" name="role" value={approval.role} />
 							<textarea
 								name="comment"
+								aria-label="Комментарий к решению"
 								placeholder="Комментарий (обязателен при отклонении)"
 								class="rounded border p-2 text-sm"
 							></textarea>
@@ -78,6 +79,8 @@
 						</form>
 					{/if}
 				</article>
+			{:else}
+				<p class="text-sm text-gray-600">Визы появятся после отправки на согласование.</p>
 			{/each}
 		</div>
 	</section>
@@ -88,6 +91,7 @@
 			<form method="POST" action="?/addVersion" use:enhance class="mt-2 flex flex-col gap-2">
 				<textarea
 					name="body"
+					aria-label="Текст новой версии"
 					class="rounded border p-2"
 					rows="4"
 					placeholder="Текст новой версии"

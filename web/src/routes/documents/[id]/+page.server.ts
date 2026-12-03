@@ -15,8 +15,8 @@ export const load: PageServerLoad = async ({ params }) => {
 	try {
 		return { document: await getDocument(params.id) };
 	} catch (err) {
-		// 404 и 400 от API — это ответ «такого документа нет», а не сбой сервера.
-		if (isApiError(err) && err.status < 500) error(err.status, err.message);
+		// Ошибка API — это ответ сервиса, а не сбой веба: показываем её статус и текст.
+		if (isApiError(err)) error(err.status, err.message);
 		throw err;
 	}
 };

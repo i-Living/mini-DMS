@@ -53,8 +53,8 @@ export const load: PageServerLoad = async ({ params }) => {
 	try {
 		return { document: await getDocument(params.id) };
 	} catch (err) {
-		// 404 и 400 от API — это ответ «такого документа нет», а не сбой сервера.
-		if (isApiError(err) && err.status < 500) error(err.status, err.message);
+		// Ошибка API — это ответ сервиса, а не сбой веба: показываем её статус и текст.
+		if (isApiError(err)) error(err.status, err.message);
 		throw err;
 	}
 };
@@ -119,8 +119,9 @@ export const actions: Actions = {
 - **`toFail`** — одна точка превращения `ApiError` в `fail`. Иначе в каждом действии повторяется
   одинаковый `catch`. Проверка идёт через `isApiError`, а не `instanceof ApiError`: ошибка API — не
   класс, это обычный `Error` с полями (глава 04).
-- **`load` превращает 4xx от API в страницу ошибки.** Открыли ссылку на удалённый документ — получите
-  «Документ не найден» и `404`, а не `500` с трассировкой; пятисотки от API по-прежнему пробрасываются.
+- **`load` превращает ошибку API в страницу ошибки.** Открыли ссылку на удалённый документ — получите
+  `404` и текст API; погас API — `503` «Не удалось связаться с API». Настоящие сбои веба (нет
+  `PUBLIC_API_URL`) по-прежнему дают `500`.
 - **`role` и `decision` перепроверяются на сервере.** Скрытое поле легко подделать; доверять форме
   нельзя даже в учебном проекте. Роль сверяется со списком `APPROVAL_ROLES`, решение — двумя
   сравнениями: после них TypeScript сужает строку до `'approved' | 'rejected'`, и приведение типов
@@ -267,6 +268,7 @@ export function signDocument(id: string): Promise<StatusResult> {
 							<input type="hidden" name="role" value={approval.role} />
 							<textarea
 								name="comment"
+								aria-label="Комментарий к решению"
 								placeholder="Комментарий (обязателен при отклонении)"
 								class="rounded border p-2 text-sm"
 							></textarea>
@@ -285,6 +287,8 @@ export function signDocument(id: string): Promise<StatusResult> {
 						</form>
 					{/if}
 				</article>
+			{:else}
+				<p class="text-sm text-gray-600">Визы появятся после отправки на согласование.</p>
 			{/each}
 		</div>
 	</section>
@@ -295,6 +299,7 @@ export function signDocument(id: string): Promise<StatusResult> {
 			<form method="POST" action="?/addVersion" use:enhance class="mt-2 flex flex-col gap-2">
 				<textarea
 					name="body"
+					aria-label="Текст новой версии"
 					class="rounded border p-2"
 					rows="4"
 					placeholder="Текст новой версии"
@@ -323,6 +328,10 @@ export function signDocument(id: string): Promise<StatusResult> {
 	</section>
 </main>
 ```
+
+Если виз ещё нет (черновик), вместо карточек показывается подсказка «Визы появятся после отправки на
+согласование». У текстовых полей есть `aria-label`: placeholder подписью не считается, а скринридер
+читает именно его.
 
 Ссылки на схему процесса в шапке пока нет: маршрут `/process` появится в главе 06, там же вернём и
 ссылку «показать процесс».
