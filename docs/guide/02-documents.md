@@ -133,10 +133,19 @@ DocumentVersion.init(
 
 ### 2.4 `api/src/models/approval.ts` и `api/src/models/auditEntry.ts`
 
-Понадобятся в главе 03, но создать их лучше сейчас — модели живут вместе.
+Понадобятся в главе 03, но создать их лучше сейчас — модели живут вместе. Импорты такие же, как в
+`documentVersion.ts`; в блоке ниже они показаны полностью, чтобы файлы собирались без правок.
 
 ```ts
-// approval.ts
+import {
+	DataTypes,
+	Model,
+	type CreationOptional,
+	type InferAttributes,
+	type InferCreationAttributes
+} from 'sequelize';
+import { sequelize } from '../platform/sequelize.ts';
+
 export type ApprovalRole = 'lawyer' | 'economist';
 export type ApprovalDecision = 'pending' | 'approved' | 'rejected';
 
@@ -171,7 +180,15 @@ Approval.init(
 ```
 
 ```ts
-// auditEntry.ts
+import {
+	DataTypes,
+	Model,
+	type CreationOptional,
+	type InferAttributes,
+	type InferCreationAttributes
+} from 'sequelize';
+import { sequelize } from '../platform/sequelize.ts';
+
 export class AuditEntry extends Model<InferAttributes<AuditEntry>, InferCreationAttributes<AuditEntry>> {
 	declare id: CreationOptional<number>;
 	declare documentId: string;

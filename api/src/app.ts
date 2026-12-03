@@ -3,6 +3,7 @@ import cors from '@fastify/cors';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import { AppError } from './platform/errors.ts';
+import { registerDocumentRoutes } from './modules/documents/routes.ts';
 
 export async function buildApp() {
 	const app = Fastify({ logger: true });
@@ -48,6 +49,8 @@ export async function buildApp() {
 		},
 		async () => ({ ok: true })
 	);
+
+	await registerDocumentRoutes(app);
 
 	await app.ready();
 	return app;
