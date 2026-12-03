@@ -22,6 +22,7 @@ Env: `DATABASE_URL`, `API_PORT` — у api, `PUBLIC_API_URL` — у web. Нет 
 
 ```bash
 npm run check              # типы api и web
+npm run lint               # ESLint: границы модулей и базовые правила TypeScript
 npm run check:boundaries   # модули не импортируют внутренности друг друга
 npm run test:e2e           # 7 сценариев приёмки в браузере (Playwright)
 npm run acceptance         # протокол docs/acceptance-protocol.md, нужен поднятый api
@@ -64,5 +65,4 @@ Camunda в рантайме, сидеры: демо-документы созд�
 
 ## Долги
 
-- правило ESLint `no-restricted-imports` для границ модулей — сейчас `npm run check:boundaries`;
 - одна копия BPMN-модели вместо `docs/process.bpmn` + `web/static/process.bpmn`.

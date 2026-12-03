@@ -535,8 +535,151 @@ npm run acceptance             # из корня
 
 ## 6. Проверка границ модулей
 
-`scripts/check-boundaries.mjs` — короткий скрипт вместо правила ESLint (ESLint в проекте не
-настраивался, это записано в README как долг).
+Границы держат два гейта, и дублирование здесь осознанное:
+
+- **правило ESLint** `import/no-restricted-paths` (`npm run lint`) — ошибка появляется в редакторе
+  в момент набора, ещё до коммита;
+- **скрипт** `scripts/check-boundaries.mjs` (`npm run check:boundaries`) — работает без установки
+  зависимостей, так что свежий клон проверяет границы до `npm install`.
+
+Правило у них одно: наружу модуль отдаёт ровно `public.ts`.
+
+### 6.1 Правило ESLint
+
+`eslint.config.js` — flat config (ESLint 9). Базовые правила даёт `typescript-eslint`, границы —
+`eslint-plugin-import`.
+
+```js
+import importPlugin from 'eslint-plugin-import';
+import tseslint from 'typescript-eslint';
+
+/**
+ * Границы модулей: наружу модуль отдаёт только `public.ts`.
+ *
+ * `import/no-restricted-paths` знает, из какого файла идёт импорт и во что он разрешился, —
+ * поэтому зона описывается парой каталогов, а не списком путей в каждом файле, как пришлось бы
+ * делать с `no-restricted-imports`. Из `target` нельзя импортировать ничего из `from`, кроме
+ * перечисленного в `except` (пути в `except` считаются от `from`).
+ *
+ * Новый модуль — новая пара зон в обе стороны; это осознанная цена явного списка.
+ */
+const zones = [
+	{
+		target: './api/src/modules/documents',
+		from: './api/src/modules/approvals',
+		except: ['./public.ts']
+	},
+	{
+		target: './api/src/modules/documents',
+		from: './api/src/modules/audit',
+		except: ['./public.ts']
+	},
+	{
+		target: './api/src/modules/approvals',
+		from: './api/src/modules/documents',
+		except: ['./public.ts']
+	},
+	{
+		target: './api/src/modules/approvals',
+		from: './api/src/modules/audit',
+		except: ['./public.ts']
+	},
+	{
+		target: './api/src/modules/audit',
+		from: './api/src/modules/documents',
+		except: ['./public.ts']
+	},
+	{
+		target: './api/src/modules/audit',
+		from: './api/src/modules/approvals',
+		except: ['./public.ts']
+	}
+];
+
+export default [
+	{
+		// Сгенерированное, сборка и зависимости: их линтер не проверяет.
+		ignores: [
+			'**/dist/**',
+			'**/.svelte-kit/**',
+			'**/build/**',
+			'**/node_modules/**',
+			'web/src/lib/schema.d.ts'
+		]
+	},
+	...tseslint.configs.recommended,
+	{
+		// Границы модулей существуют только в api; в web резолвер не нужен.
+		files: ['api/src/**/*.ts'],
+		plugins: { import: importPlugin },
+		settings: {
+			// В проекте `nodenext` и относительные импорты с явным `.ts`. Явный путь node-резолвер
+			// находит сам, но без тип-резолвера импорт без расширения не разрешается, и правило
+			// молча пропускает нарушение.
+			'import/resolver': {
+				typescript: {
+					project: './api/tsconfig.json'
+				}
+			}
+		},
+		rules: {
+			'import/no-restricted-paths': ['error', { zones }]
+		}
+	}
+];
+```
+
+Почему `import/no-restricted-paths`, а не `no-restricted-imports`:
+
+- `no-restricted-imports` сравнивает строку спецификатора. Чтобы запретить импорт «из чужого
+  модуля», пришлось бы перечислять `../approvals/service.ts`, `../approvals/repository.ts` и
+  остальные внутренности в каждом файле — и не забывать про `../../modules/…`.
+- `no-restricted-paths` знает, какой файл линтуется и во что разрешился импорт, поэтому зона —
+  это пара каталогов: `target` — модуль, в котором стоит импорт, `from` — чужой модуль, `except` —
+  что из него можно импортировать (`./public.ts` считается от `from`).
+
+Три модуля × два направления = шесть зон. Плата за явность: новый модуль требует новых пар зон,
+и об этом написано в комментарии к конфигу.
+
+Резолвер обязателен, хотя импорт с явным `.ts` узел-резолвер находит и сам: без
+`eslint-import-resolver-typescript` путь без расширения (`../approvals/service`) не разрешается, и
+правило молча пропускает нарушение — выглядит включённым, но не работает. В `nodenext` такой
+импорт всё равно не скомпилируется, но линтер должен ругаться раньше, чем `tsc`.
+
+Текущий код проходит:
+
+```bash
+npm run lint
+# > sibedge-lab@0.1.0 lint
+# > eslint api/src web/src
+# код возврата 0, ошибок нет
+```
+
+Намеренное нарушение — в `api/src/modules/documents/routes.ts`:
+
+```js
+import '../approvals/service.ts';
+```
+
+```bash
+npx eslint api/src/modules/documents/routes.ts
+# api/src/modules/documents/routes.ts
+#   2:8  error  Unexpected path "../approvals/service.ts" imported in restricted zone  import/no-restricted-paths
+#
+# ✖ 1 problem (1 error, 0 warnings)
+npm run check:boundaries
+# Нарушены границы модулей:
+#   api/src/modules/documents/routes.ts: импорт ../approvals/service.ts
+```
+
+Обратная проверка: `import '../approvals/public.ts'` и свой `./repository.ts` проходят оба гейта
+без ошибок. Правило ловит и динамический `import('…')` со строковым путём, но скрипт всё равно
+остаётся: он проверяет границы без `npm install`.
+
+### 6.2 Скрипт без зависимостей
+
+`scripts/check-boundaries.mjs` — вторая половина гейта: тот же запрет, но без установленных
+пакетов.
 
 ```js
 /**
@@ -651,8 +794,9 @@ npm run check:boundaries
 Проверено каждым случаем отдельно: нарушение даёт код 1, комментарий, строка, `public.ts` и свой
 `repository` проходят.
 
-Импорт без расширения (`../approvals/public`) считается нарушением: в проекте `nodenext`, и
-относительные импорты пишутся с явным `.ts` — иначе цель просто не разрешится.
+Для скрипта импорт без расширения (`../approvals/public`) считается нарушением: в проекте
+`nodenext`, и относительные импорты пишутся с явным `.ts` — иначе цель просто не разрешится.
+Линтер же разрешает путь через TypeScript и ошибки не даст.
 
 ---
 
@@ -685,6 +829,7 @@ Env: `DATABASE_URL`, `API_PORT` — у api, `PUBLIC_API_URL` — у web. Нет 
 
 ```bash
 npm run check              # типы api и web
+npm run lint               # ESLint: границы модулей и базовые правила TypeScript
 npm run check:boundaries   # модули не импортируют внутренности друг друга
 npm run test:e2e           # 7 сценариев приёмки в браузере (Playwright)
 npm run acceptance         # протокол docs/acceptance-protocol.md, нужен поднятый api
@@ -726,7 +871,6 @@ Camunda в рантайме. Актор для журнала — заголов
 
 ## Долги
 
-- правило ESLint `no-restricted-imports` для границ модулей — сейчас `npm run check:boundaries`;
 - сидеры с демо-документами (демо-набор создаётся руками или прогоном приёмки);
 - одна копия BPMN-модели вместо `docs/process.bpmn` + `web/static/process.bpmn`.
 ````
@@ -747,7 +891,8 @@ npm run db:migrate:undo:all && npm run db:migrate
 # 2. Типы
 npm run check
 
-# 3. Границы
+# 3. Линт и границы
+npm run lint
 npm run check:boundaries
 
 # 4. Сборка
