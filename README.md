@@ -1,20 +1,48 @@
-# mini-DMS — мини-СЭД
+# Мини-СЭД
 
-Документы с версиями, двумя согласованиями (юрист, экономист), подписью и журналом аудита; схема процесса
-согласования в BPMN. Учебный проект под стек вакансии Sibedge: full stack на TypeScript, модульная
-архитектура, генерация типов клиента из OpenAPI.
+Документы с неизменяемыми версиями, двумя согласованиями (юрист, экономист), подписью и журналом
+действий; BPMN-схема процесса с подсветкой текущего шага. Учебный проект под стек вакансии Sibedge:
+full stack на TypeScript, модульная архитектура, типы клиента из OpenAPI.
 
-**Статус:** проектирование. В репозитории пока спека и гайд — код появится по этапам из плана.
+![Карточка документа](docs/screenshot.png)
+
+## Запуск
+
+```bash
+docker compose up -d db
+cp .env.example api/.env && cp .env.example web/.env
+npm install && npm run db:migrate
+npm run dev          # api :3000, web :5173
+```
+
+Env: `DATABASE_URL`, `API_PORT` — у api, `PUBLIC_API_URL` — у web. Нет переменной — процесс падает на
+старте с понятным сообщением; дефолтов в коде нет.
+
+## Проверка
+
+```bash
+npm run check              # типы api и web
+npm run check:boundaries   # модули не импортируют внутренности друг друга
+npm run test:e2e           # 7 сценариев приёмки в браузере (Playwright)
+npm run acceptance         # протокол docs/acceptance-protocol.md, нужен поднятый api
+```
+
+Приёмка — [docs/acceptance-protocol.md](docs/acceptance-protocol.md): таблица «сценарий → шаги →
+ожидание → результат → дата прогона», собирается скриптом из фактических ответов API.
+
+## Где что
+
+| Что | Адрес |
+|---|---|
+| Список документов | http://localhost:5173 |
+| Схема процесса | http://localhost:5173/process |
+| API и Swagger UI | http://localhost:3000/docs |
+| OpenAPI JSON | http://localhost:3000/docs/json |
 
 ## Стек
 
-| Слой | Технология |
-|---|---|
-| API | Fastify 5, схемы JSON → OpenAPI, Swagger UI на `/docs` |
-| Данные | PostgreSQL 16, Sequelize 6, миграции `sequelize-cli` |
-| Веб | SvelteKit 2, Svelte 5 (runes), Tailwind CSS 4 |
-| Схема процесса | `bpmn-js` (Viewer) |
-| Тесты | Playwright (E2E) + приёмочный протокол через API |
+Fastify 5 (схемы JSON → OpenAPI) · PostgreSQL 16 + Sequelize 6 + `sequelize-cli` · SvelteKit 2 +
+Svelte 5 (runes) + Tailwind 4 · `bpmn-js` Viewer · Playwright + приёмочный скрипт через API.
 
 ## Документация
 
@@ -22,16 +50,19 @@
 - [docs/guide/](docs/guide/) — пошаговый гайд по этапам 0–6 с объяснениями технологии.
 - [AGENTS.md](AGENTS.md) — правила работы в репозитории, команды и грабли.
 
-## Запуск
+## Чего нет (сознательно)
 
-Появится после этапа 0 (каркас API и веба). Актуальные команды ведутся в
-[AGENTS.md](AGENTS.md#команды); после этапа 6 здесь будет короткая версия из трёх шагов и скриншот
-карточки документа.
+Авторизация и роли, загрузка файлов, ЭП, уведомления, поиск, архив, экспорт, i18n, CI, деплой,
+Camunda в рантайме. Актор для журнала — заголовок `x-actor` (по умолчанию `user:demo`).
 
-## Структура
+## Идеи на потом
 
-```
-api/   Fastify + Sequelize, модули documents / approvals / audit
-web/   SvelteKit, страницы списка, карточки и схемы процесса
-docs/  спека, гайд, BPMN-модель, приёмочный протокол
-```
+- идемпотентность `POST /api/documents` по `Idempotency-Key`;
+- Camunda 8 Run + job worker отдельным скриптом;
+- RLS-политика на `documents`.
+
+## Долги
+
+- правило ESLint `no-restricted-imports` для границ модулей — сейчас `npm run check:boundaries`;
+- сидеры с демо-документами (демо-набор создаётся руками или прогоном приёмки);
+- одна копия BPMN-модели вместо `docs/process.bpmn` + `web/static/process.bpmn`.

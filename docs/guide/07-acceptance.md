@@ -36,10 +36,27 @@
 ### 3.1 `playwright.config.ts` (в корне репозитория)
 
 ```ts
+import { existsSync, readFileSync } from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
 
-/** Адрес API: тот же, что PUBLIC_API_URL у веба (по умолчанию порт из .env.example). */
-const API_URL = process.env.PUBLIC_API_URL ?? 'http://localhost:3000';
+/** Значение из файла окружения: конфиг запускается из корня, а env лежат в воркспейсах. */
+function fromEnvFile(path: string, key: string): string | undefined {
+	if (!existsSync(path)) return undefined;
+	const line = readFileSync(path, 'utf8')
+		.split('\n')
+		.find((entry) => entry.trim().startsWith(`${key}=`));
+	return line?.slice(line.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '');
+}
+
+/**
+ * Приоритет: PUBLIC_API_URL из окружения → web/.env → API_PORT из окружения → api/.env → 3000.
+ * `API_PORT` в окружении важнее файла: `dotenv` не перетирает уже заданные переменные, значит
+ * API слушает именно порт из окружения, и Playwright должен проверять его же.
+ */
+const API_URL =
+	process.env.PUBLIC_API_URL ??
+	fromEnvFile('web/.env', 'PUBLIC_API_URL') ??
+	`http://localhost:${process.env.API_PORT ?? fromEnvFile('api/.env', 'API_PORT') ?? '3000'}`;
 
 export default defineConfig({
 	testDir: './api/test/e2e',
@@ -77,8 +94,11 @@ export default defineConfig({
 - **`webServer`** — массив из двух серверов. Playwright поднимает их сам, ждёт `url` и только потом
   начинает тесты. `reuseExistingServer: true` — если `npm run dev` уже запущен, ничего не
   перезапускается.
-- **`API_URL`** — тот же адрес, что `PUBLIC_API_URL` у веба; по умолчанию `http://localhost:3000`.
-  Если API поднят на другом порту, экспортируйте `PUBLIC_API_URL` перед запуском тестов.
+- **`API_URL`** — тот же адрес, что `PUBLIC_API_URL` у веба. Приоритет: `PUBLIC_API_URL` из
+  окружения → `web/.env` → `API_PORT` из окружения → `api/.env` → `http://localhost:3000`. Конфиг не
+  тянет dotenv-пакет, а читает нужную строку из файла: иначе на нестандартном порту `webServer` ждал
+  бы 3000 и падал по таймауту, хотя `npm run dev` поднимает всё правильно. `API_PORT` из окружения
+  важнее файла: `dotenv` не перетирает уже заданные переменные, значит API слушает именно его.
 - **`trace: 'retain-on-failure'`** — при падении остаётся трейс, который открывается
   `npx playwright show-trace`.
 
@@ -112,6 +132,9 @@ async function createDocument(page: Page, title: string): Promise<void> {
 	await page.goto('/');
 	await page.getByRole('textbox', { name: 'Название' }).fill(title);
 	await page.getByTestId('create-submit').click();
+	// Создание — полная перезагрузка с редиректом на карточку: дождёмся её, иначе ожидание ниже
+	// поймает сразу несколько `status` (по одному в строке списка) и упадёт на strict mode.
+	await page.waitForURL(/\/documents\/[0-9a-f-]{36}$/);
 	await expect(page.getByTestId('status')).toHaveText('черновик');
 }
 
@@ -119,8 +142,31 @@ async function openDecision(page: Page, role: 'юрист' | 'экономист
 	return page.locator('[data-testid="approval"]').filter({ hasText: role });
 }
 
+/**
+ * Клик по решению с ожиданием ответа сервера. Форма уходит через `use:enhance`, без перехода,
+ * поэтому одного `click()` мало: следующий шаг мог начаться до того, как решение сохранилось,
+ * а `goto` — оборвать запрос.
+ */
+async function decide(
+	page: Page,
+	role: 'юрист' | 'экономист',
+	button: 'Согласовать' | 'Отклонить'
+): Promise<void> {
+	const card = await openDecision(page, role);
+	await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.url().includes('?/decision') &&
+				response.request().method() === 'POST' &&
+				response.status() < 400
+		),
+		card.getByRole('button', { name: button }).click()
+	]);
+}
+
 async function approve(page: Page, role: 'юрист' | 'экономист'): Promise<void> {
-	await (await openDecision(page, role)).getByRole('button', { name: 'Согласовать' }).click();
+	await decide(page, role, 'Согласовать');
+	await expect(await openDecision(page, role)).toContainText('согласовано');
 }
 
 test('1. Создание документа даёт черновик и номер', async ({ page }) => {
@@ -148,10 +194,12 @@ test('3. Отправка на согласование создаёт два с
 
 	await page.goto('/?status=on_approval');
 	const row = page.getByTestId('document-row').filter({ hasText: title });
-	await expect(row).toContainText('юрист, экономист');
+	// Порядок ролей в строке не контракт: проверяем наличие каждой.
+	await expect(row).toContainText('юрист');
+	await expect(row).toContainText('экономист');
 });
 
-test('4. После одной согласования статус не меняется, ждёт второго', async ({ page }) => {
+test('4. После одного согласования статус не меняется, ждёт второго', async ({ page }) => {
 	const title = uniqueTitle('Приказ');
 	await createDocument(page, title);
 	await page.getByTestId('submit').click();
@@ -189,7 +237,7 @@ test('7. Отклонение с комментарием и повторная 
 	await page.getByTestId('submit').click();
 	const lawyer = await openDecision(page, 'юрист');
 	await lawyer.getByPlaceholder('Комментарий (обязателен при отклонении)').fill('Нужна доработка');
-	await lawyer.getByRole('button', { name: 'Отклонить' }).click();
+	await decide(page, 'юрист', 'Отклонить');
 	await expect(page.getByTestId('status')).toHaveText('отклонён');
 
 	await page.getByTestId('submit').click();
@@ -210,8 +258,20 @@ test('7. Отклонение с комментарием и повторная 
 - **`expect(...).toHaveText(...)` вместо `waitForTimeout`** — Playwright сам ждёт до 5 секунд, тест
   не «мигает».
 - **В сценарии 6 проверяется отсутствие кнопок** после подписи — так проверяется неизменяемость
-  с точки зрения пользователя.
-- **В сценарии 7 проверяется сброс согласований** после повторной отправки.
+  с точки зрения пользователя; протокол вдобавок требует от 409 тело `{code, message}`, а не только
+  статус.
+- **`decide()` ждёт ответ `POST ?/decision`.** Форма уходит через `use:enhance`, без перехода, поэтому
+  `click()` возвращается раньше, чем решение сохранено; следующий `page.goto` мог оборвать запрос.
+- **В сценарии 7 проверяется сброс согласований** после повторной отправки: ровно две записи, роли
+  `lawyer` и `economist`, обе `pending` и без комментария. `every()` на пустом массиве вернул бы
+  `true`, поэтому количество проверяется отдельно.
+- **Порядок ролей в строке списка не контракт** — тест проверяет наличие каждой роли; в API порядок
+  задан явно (`ROLES` в `documents/service.ts`), чтобы интерфейс не зависел от порядка строк в БД.
+- **`waitForURL(/\/documents\//)` после создания** — без него ожидание `status` может застать
+  список с десятком `data-testid="status"` и упасть на strict mode: Playwright ждёт один элемент,
+  а видит много. Заодно это честная проверка, что редирект после `POST` действительно случился.
+- **В списке ячейка статуса помечена `row-status`**, а не `status`: одинаковый testid на двух
+  страницах делает селекторы неоднозначными.
 
 ### 4.2 Прогон
 
@@ -271,6 +331,8 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown; a
 	return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
 }
 
+type ApiErrorBody = { code: string; message: string };
+
 type Doc = { id: string; regNumber: string; status: string; currentVersion: number; versions: { version: number; body: string }[]; approvals: { role: string; decision: string; comment: string | null }[]; audit: { action: string }[] };
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -297,14 +359,35 @@ results.push(await scenario(1, 'Создание документа', async (ste
 	assert(created.body.status === 'draft', 'статус не draft');
 }));
 
-const workDoc = await (async () => {
-	const created = await call<{ id: string }>('/api/documents', { method: 'POST', body: { title: 'Документ для сценариев' } });
-	return created.body.id;
-})();
+// Документ для сценариев 2–6 создаётся вне scenario(): если API упадёт здесь, каждая зависимая
+// проверка попадёт в протокол как «провалено», а отчёт всё равно запишется.
+let workDoc = '';
+let workDocError = '';
+try {
+	const created = await call<{ id?: string; code?: string; message?: string }>('/api/documents', {
+		method: 'POST',
+		body: { title: 'Документ для сценариев' }
+	});
+	// Статус и непустой id: на 400 API вернёт `{code, message}` без id, и проверка `!== ''` пропустила
+	// бы undefined, отправив остальные сценарии в `/api/documents/undefined`.
+	if (created.status !== 201 || !created.body?.id) {
+		workDocError = `API не создал документ: ${created.status} ${created.body?.code ?? ''} ${created.body?.message ?? ''}`.trim();
+	} else {
+		workDoc = created.body.id;
+	}
+} catch (error) {
+	workDocError = error instanceof Error ? error.message : String(error);
+}
+
+function requireWorkDoc(): string {
+	assert(workDoc !== '', `документ для сценариев не создан: ${workDocError || 'API не ответил'}`);
+	return workDoc;
+}
 
 results.push(await scenario(2, 'Новая версия', async (steps) => {
-	const added = await call<{ version: number }>(`/api/documents/${workDoc}/versions`, { method: 'POST', body: { body: 'текст версии 2' } });
-	const card = await call<Doc>(`/api/documents/${workDoc}`);
+	const docId = requireWorkDoc();
+	const added = await call<{ version: number }>(`/api/documents/${docId}/versions`, { method: 'POST', body: { body: 'текст версии 2' } });
+	const card = await call<Doc>(`/api/documents/${docId}`);
 	steps.push({ action: 'POST /api/documents/:id/versions', expectation: 'version = 2, currentVersion = 2, в ленте version.added', actual: `version=${added.body.version}, currentVersion=${card.body.currentVersion}` });
 	assert(added.body.version === 2, 'версия не 2');
 	assert(card.body.currentVersion === 2, 'currentVersion не 2');
@@ -312,37 +395,50 @@ results.push(await scenario(2, 'Новая версия', async (steps) => {
 }));
 
 results.push(await scenario(3, 'Отправка на согласование', async (steps) => {
-	const submitted = await call<{ status: string }>(`/api/documents/${workDoc}/submit`, { method: 'POST' });
-	const card = await call<Doc>(`/api/documents/${workDoc}`);
+	const docId = requireWorkDoc();
+	const submitted = await call<{ status: string }>(`/api/documents/${docId}/submit`, { method: 'POST' });
+	const card = await call<Doc>(`/api/documents/${docId}`);
 	steps.push({ action: 'POST /api/documents/:id/submit', expectation: 'on_approval, два согласования pending', actual: `${submitted.body.status}, согласований: ${card.body.approvals.length}, pending: ${card.body.approvals.filter((a) => a.decision === 'pending').length}` });
 	assert(submitted.body.status === 'on_approval', 'статус не on_approval');
 	assert(card.body.approvals.length === 2 && card.body.approvals.every((a) => a.decision === 'pending'), 'согласования не созданы');
 }));
 
 results.push(await scenario(4, 'Одна согласование из двух', async (steps) => {
-	await call(`/api/documents/${workDoc}/approvals/lawyer/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:lawyer' });
-	const card = await call<Doc>(`/api/documents/${workDoc}`);
+	const docId = requireWorkDoc();
+	await call(`/api/documents/${docId}/approvals/lawyer/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:lawyer' });
+	const card = await call<Doc>(`/api/documents/${docId}`);
 	const list = await call<{ id: string; waitingFor: string[] }[]>('/api/documents?status=on_approval');
-	const row = list.body.find((item) => item.id === workDoc);
+	const row = list.body.find((item) => item.id === docId);
 	steps.push({ action: 'POST .../approvals/lawyer/decision approved', expectation: 'статус on_approval, ждёт экономиста', actual: `${card.body.status}, waitingFor=${row?.waitingFor.join(',')}` });
 	assert(card.body.status === 'on_approval', 'статус изменился раньше времени');
 	assert(row?.waitingFor.join(',') === 'economist', 'в списке не ждёт экономиста');
 }));
 
 results.push(await scenario(5, 'Оба согласования', async (steps) => {
-	const decided = await call<{ status: string }>(`/api/documents/${workDoc}/approvals/economist/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:economist' });
+	const docId = requireWorkDoc();
+	const decided = await call<{ status: string }>(`/api/documents/${docId}/approvals/economist/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:economist' });
 	steps.push({ action: 'POST .../approvals/economist/decision approved', expectation: 'статус approved', actual: decided.body.status });
 	assert(decided.body.status === 'approved', 'статус не approved');
 }));
 
 results.push(await scenario(6, 'Подпись и запрет изменений', async (steps) => {
-	const signed = await call<{ status: string }>(`/api/documents/${workDoc}/sign`, { method: 'POST' });
-	const again = await call(`/api/documents/${workDoc}/sign`, { method: 'POST' });
-	const edit = await call(`/api/documents/${workDoc}/versions`, { method: 'POST', body: { body: 'поздно' } });
-	steps.push({ action: 'POST /sign дважды и POST /versions', expectation: 'signed, затем 409 с текстом', actual: `${signed.body.status}, ${again.status}, ${edit.status}` });
+	const docId = requireWorkDoc();
+	const signed = await call<{ status: string }>(`/api/documents/${docId}/sign`, { method: 'POST' });
+	const again = await call<ApiErrorBody>(`/api/documents/${docId}/sign`, { method: 'POST' });
+	const edit = await call<ApiErrorBody>(`/api/documents/${docId}/versions`, { method: 'POST', body: { body: 'поздно' } });
+	steps.push({
+		action: 'POST /sign дважды и POST /versions',
+		expectation: 'signed, затем 409 с {code, message}',
+		actual: `${signed.body.status}, ${again.status} ${again.body.code}, ${edit.status} ${edit.body.code}`
+	});
 	assert(signed.body.status === 'signed', 'статус не signed');
 	assert(again.status === 409, 'повторная подпись не 409');
 	assert(edit.status === 409, 'правка подписанного не 409');
+	// Одного статуса мало: протокол обещает текст ошибки по контракту `{code, message}`.
+	for (const [name, body] of [['повторная подпись', again.body], ['правка подписанного', edit.body]] as const) {
+		assert(typeof body?.code === 'string' && body.code !== '', `${name}: в ответе нет code`);
+		assert(typeof body?.message === 'string' && body.message !== '', `${name}: в ответе нет message`);
+	}
 }));
 
 results.push(await scenario(7, 'Отклонение и повторная отправка', async (steps) => {
@@ -355,7 +451,13 @@ results.push(await scenario(7, 'Отклонение и повторная от�
 	steps.push({ action: 'reject с комментарием → submit', expectation: 'rejected, затем on_approval с чистыми согласованиями', actual: `${rejected.body.status} → ${resubmitted.body.status}, pending=${card.body.approvals.filter((a) => a.decision === 'pending').length}` });
 	assert(rejected.body.status === 'rejected', 'статус не rejected');
 	assert(resubmitted.body.status === 'on_approval', 'повторная отправка не сработала');
-	assert(card.body.approvals.every((a) => a.decision === 'pending' && a.comment === null), 'согласования не пересозданы');
+	const roles = card.body.approvals.map((a) => a.role).sort().join(',');
+	assert(card.body.approvals.length === 2, `ожидали 2 согласования, получили ${card.body.approvals.length}`);
+	assert(roles === 'economist,lawyer', `ожидали роли economist и lawyer, получили ${roles}`);
+	assert(
+		card.body.approvals.every((a) => a.decision === 'pending' && a.comment === null),
+		'согласования не пересозданы'
+	);
 }));
 
 const passed = results.filter((item) => item.passed).length;
@@ -386,6 +488,10 @@ if (passed !== results.length) process.exit(1);
 
 Что здесь важно:
 
+- **Подготовка `workDoc` не роняет отчёт.** Создание документа обёрнуто в try, проверяются статус
+  201 и непустой `id`: на 400 API отдаёт `{code, message}` без `id`, и сценарии 2–6 отправили бы
+  запросы в `/api/documents/undefined`. При сбое они попадают в протокол как «провалено» с причиной,
+  а файл всё равно записывается.
 - **Путь к протоколу считается от файла скрипта** (`new URL('../../docs/…', import.meta.url)`), а не
   от текущей папки: скрипт запускается из `api/`, а файл должен лежать в `docs/` корня.
 - **Каждый сценарий возвращает шаги и результат.** Протокол не «написан», а собран из фактических
@@ -435,39 +541,70 @@ npm run acceptance             # из корня
 ```js
 /**
  * Проверяет, что модули не импортируют внутренности друг друга.
- * Разрешено: modules/<чужой>/public.ts. Запрещено: service|repository|schemas|models.
+ * Разрешено: ровно modules/<чужой>/public.ts. Запрещено: всё остальное в чужом модуле.
+ *
+ * Импорты ищутся разбором TypeScript, а не регулярками: тогда комментарии и строки не могут
+ * ни спрятать настоящий импорт, ни выдать себя за него.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
-const ROOT = new URL('../api/src/modules', import.meta.url).pathname;
-const OWNER = /modules\/([a-z-]+)\/(public|service|repository|schemas|models)\.ts/;
+const ROOT = fileURLToPath(new URL('../api/src/modules', import.meta.url));
 
 function walk(dir) {
 	return readdirSync(dir).flatMap((entry) => {
 		const path = join(dir, entry);
-		return statSync(path).isDirectory() ? walk(path) : [path];
+		if (statSync(path).isDirectory()) return walk(path);
+		return path.endsWith('.ts') ? [path] : [];
 	});
 }
 
-const problems = [];
-for (const file of walk(ROOT)) {
-	const ownerMatch = file.match(OWNER);
-	if (!ownerMatch) continue;
-	const owner = ownerMatch[1];
-	const source = readFileSync(file, 'utf8');
-	for (const match of source.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
-		const specifier = match[1];
-		const target = specifier.match(OWNER);
-		if (!target) continue;
-		const [, targetModule, targetFile] = target;
-		if (targetModule !== owner && targetFile !== 'public') {
-			problems.push(`${relative(process.cwd(), file)}: импорт ${specifier}`);
+/** `import … from '…'`, побочный `import '…'`, реэкспорт и динамический `import('…')`. */
+function collectSpecifiers(file, source) {
+	const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+	const specifiers = [];
+	const visit = (node) => {
+		if (
+			(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+			node.moduleSpecifier &&
+			ts.isStringLiteral(node.moduleSpecifier)
+		) {
+			specifiers.push(node.moduleSpecifier.text);
+		} else if (
+			ts.isCallExpression(node) &&
+			node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+			node.arguments[0] &&
+			ts.isStringLiteral(node.arguments[0])
+		) {
+			specifiers.push(node.arguments[0].text);
 		}
+		ts.forEachChild(node, visit);
+	};
+	visit(parsed);
+	return specifiers;
+}
+
+const problems = new Set();
+for (const file of walk(ROOT)) {
+	// Владелец — каталог модуля, а не имя файла: routes.ts тоже принадлежит documents.
+	const owner = relative(ROOT, file).split(sep)[0];
+	for (const specifier of collectSpecifiers(file, readFileSync(file, 'utf8'))) {
+		const resolved = specifier.startsWith('.') ? resolve(dirname(file), specifier) : specifier;
+		const parts = resolved.split(/[\\/]/);
+		const at = parts.lastIndexOf('modules');
+		if (at === -1) continue;
+		const targetModule = parts[at + 1];
+		if (!targetModule || targetModule === owner) continue;
+		// Наружу отдаётся ровно `public.ts`: `public/internal.ts` — тоже внутренность.
+		const rest = parts.slice(at + 2).filter(Boolean);
+		const isPublic = rest.length === 1 && basename(rest[0]) === 'public.ts';
+		if (!isPublic) problems.add(`${relative(process.cwd(), file)}: импорт ${specifier}`);
 	}
 }
 
-if (problems.length > 0) {
+if (problems.size > 0) {
 	console.error('Нарушены границы модулей:');
 	for (const problem of problems) console.error(`  ${problem}`);
 	process.exit(1);
@@ -483,8 +620,39 @@ npm run check:boundaries
 ```
 
 Проверьте, что скрипт действительно ловит нарушение: временно добавьте в
-`documents/service.ts` импорт `../approvals/service.ts` — команда должна завершиться с кодом 1 и
-напечатать файл и импорт.
+`documents/service.ts` импорт `../approvals/service` — команда должна завершиться с кодом 1 и
+напечатать файл и импорт. Обратная проверка: `../approvals/public` и `./repository` проходят.
+
+Две вещи, на которых наивная версия проверки ломается:
+
+- импорт в коде относительный (`../approvals/service`), а регулярное выражение ищет `modules/…` —
+  такой импорт просто не находится. Поэтому спецификатор разрешается от самого файла;
+- побочный импорт `import '../approvals/service'` не содержит `from`, и его не видит поиск по
+  `from '…'`. Поэтому сканируются оба вида.
+
+Оба случая проверены: каждый даёт код 1 и строку вида
+`api/src/modules/documents/service.ts: импорт ../approvals/service`.
+
+Ещё четыре вещи, которые ловит полная версия:
+
+- **файлы с другими именами** (`routes.ts`, `index.ts`) — владелец определяется по каталогу модуля,
+  иначе импорт чужого `routes.ts` проходил незамеченным;
+- **динамический `import('…')`** со строковым путём;
+- **комментарии и строки** не считаются импортом: `// import … from '../approvals/service.ts'` и
+  `const example = "from '../approvals/service.ts'"` проходят, а настоящий импорт с тем же путём —
+  нет;
+- **вложенный `public`**: разрешён ровно `modules/<чужой>/public.ts`, а `public/internal.ts` — уже
+  внутренность.
+
+Регулярки этот набор не тянут: строка с текстом импорта или кавычка `'/*'` внутри кода ломают и
+поиск, и вырезание комментариев. Поэтому спецификаторы собираются разбором TypeScript
+(`ts.createSourceFile` + обход узлов) — `typescript` уже есть в корневых devDependencies.
+
+Проверено каждым случаем отдельно: нарушение даёт код 1, комментарий, строка, `public.ts` и свой
+`repository` проходят.
+
+Импорт без расширения (`../approvals/public`) считается нарушением: в проекте `nodenext`, и
+относительные импорты пишутся с явным `.ts` — иначе цель просто не разрешится.
 
 ---
 
@@ -495,8 +663,11 @@ npm run check:boundaries
 ````markdown
 # Мини-СЭД
 
-Справочник документов с согласованием: версии, два согласования (юрист, экономист), журнал действий,
-BPMN-схема с подсветкой шага.
+Документы с неизменяемыми версиями, двумя согласованиями (юрист, экономист), подписью и журналом
+действий; BPMN-схема процесса с подсветкой текущего шага. Учебный проект под стек вакансии Sibedge:
+full stack на TypeScript, модульная архитектура, типы клиента из OpenAPI.
+
+![Карточка документа](docs/screenshot.png)
 
 ## Запуск
 
@@ -507,20 +678,45 @@ npm install && npm run db:migrate
 npm run dev          # api :3000, web :5173
 ```
 
+Env: `DATABASE_URL`, `API_PORT` — у api, `PUBLIC_API_URL` — у web. Нет переменной — процесс падает на
+старте с понятным сообщением; дефолтов в коде нет.
+
 ## Проверка
 
 ```bash
-npm run check            # типы
-npm run test:e2e         # 7 сценариев в браузере
-npm run acceptance       # протокол docs/acceptance-protocol.md
+npm run check              # типы api и web
+npm run check:boundaries   # модули не импортируют внутренности друг друга
+npm run test:e2e           # 7 сценариев приёмки в браузере (Playwright)
+npm run acceptance         # протокол docs/acceptance-protocol.md, нужен поднятый api
 ```
 
-- API и Swagger: http://localhost:3000/docs
-- Список: http://localhost:5173
+Приёмка — [docs/acceptance-protocol.md](docs/acceptance-protocol.md): таблица «сценарий → шаги →
+ожидание → результат → дата прогона», собирается скриптом из фактических ответов API.
+
+## Где что
+
+| Что | Адрес |
+|---|---|
+| Список документов | http://localhost:5173 |
+| Схема процесса | http://localhost:5173/process |
+| API и Swagger UI | http://localhost:3000/docs |
+| OpenAPI JSON | http://localhost:3000/docs/json |
+
+## Стек
+
+Fastify 5 (схемы JSON → OpenAPI) · PostgreSQL 16 + Sequelize 6 + `sequelize-cli` · SvelteKit 2 +
+Svelte 5 (runes) + Tailwind 4 · `bpmn-js` Viewer · Playwright + приёмочный скрипт через API.
+
+## Документация
+
+- [docs/PLAN.md](docs/PLAN.md) — спека: модель данных, API, правила переходов, этапы, приёмка.
+- [docs/guide/](docs/guide/) — пошаговый гайд по этапам 0–6 с объяснениями технологии.
+- [AGENTS.md](AGENTS.md) — правила работы в репозитории, команды и грабли.
 
 ## Чего нет (сознательно)
 
-Авторизация, загрузка файлов, ЭП, уведомления, поиск, архив, CI, Camunda в рантайме.
+Авторизация и роли, загрузка файлов, ЭП, уведомления, поиск, архив, экспорт, i18n, CI, деплой,
+Camunda в рантайме. Актор для журнала — заголовок `x-actor` (по умолчанию `user:demo`).
 
 ## Идеи на потом
 
@@ -530,8 +726,9 @@ npm run acceptance       # протокол docs/acceptance-protocol.md
 
 ## Долги
 
-- правило ESLint `no-restricted-imports` для границ модулей (сейчас `npm run check:boundaries`);
-- сидеры с демо-документами.
+- правило ESLint `no-restricted-imports` для границ модулей — сейчас `npm run check:boundaries`;
+- сидеры с демо-документами (демо-набор создаётся руками или прогоном приёмки);
+- одна копия BPMN-модели вместо `docs/process.bpmn` + `web/static/process.bpmn`.
 ````
 
 Три команды запуска — требование `AGENTS.md`. Скриншот карточки добавьте в `docs/screenshot.png` и

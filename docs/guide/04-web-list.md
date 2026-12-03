@@ -500,7 +500,7 @@ export const actions: Actions = {
 					<td class="py-2"><a class="text-blue-700" href="/documents/{doc.id}">{doc.regNumber}</a></td>
 					<td>{doc.title}</td>
 					<td>{doc.currentVersion}</td>
-					<td data-testid="status">{STATUS_TITLES[doc.status]}</td>
+					<td data-testid="row-status">{STATUS_TITLES[doc.status]}</td>
 					<td>{doc.waitingFor.map((role) => ROLE_TITLES[role]).join(', ') || '—'}</td>
 				</tr>
 			{:else}

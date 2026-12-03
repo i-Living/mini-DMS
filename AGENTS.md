@@ -74,7 +74,8 @@ sibedge-lab/
     lib/api.ts, lib/types.ts, lib/statuses.ts, lib/schema.d.ts
   web/static/process.bpmn       копия docs/process.bpmn, её читает /process
   docs/
-    PLAN.md, process.bpmn, acceptance-protocol.md, guide/
+    PLAN.md, process.bpmn, acceptance-protocol.md, guide/, screenshot.png
+  README.md                     три команды запуска, проверки, долги
 ```
 
 ## Модульные границы
@@ -171,13 +172,16 @@ cwd, корневой `.env` они не видят). API читает env в `s
 
 ## Definition of Done
 
-- [ ] `docker compose up -d db && npm run db:migrate` поднимают схему с нуля без ручных правок.
-- [ ] `npm run dev` — список, создание и весь цикл согласования проходятся руками.
-- [ ] `/docs` и `/docs/json` отдают все эндпоинты из `docs/PLAN.md` §7.
-- [ ] `npm run test:e2e` — 7 сценариев зелёные; `npm run acceptance` обновляет протокол.
-- [ ] `/process` рисует схему и подсвечивает текущий шаг.
-- [ ] `npm run check` и `npm run check:boundaries` проходят без ошибок.
-- [ ] README: три команды запуска и скриншот карточки документа.
+Проверено 2026-12-03 на чистом томе Postgres.
+
+- [x] `docker compose up -d db && npm run db:migrate` поднимают схему с нуля без ручных правок;
+  `db:migrate:undo:all` + повторный `db:migrate` проходят.
+- [x] `npm run dev` — список, создание и весь цикл согласования проходятся руками.
+- [x] `/docs` и `/docs/json` отдают все эндпоинты из `docs/PLAN.md` §7.
+- [x] `npm run test:e2e` — 7 сценариев зелёные; `npm run acceptance` обновляет протокол (7 из 7).
+- [x] `/process` рисует схему и подсвечивает текущий шаг.
+- [x] `npm run check` и `npm run check:boundaries` проходят без ошибок.
+- [x] README: три команды запуска и скриншот карточки документа.
 
 ## Вне рамок
 

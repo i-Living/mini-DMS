@@ -52,6 +52,11 @@ export async function list(status?: Document['status']): Promise<DocumentView[]>
 				? (byDoc.get(doc.id) ?? [])
 						.filter((entry) => entry.version === doc.currentVersion)
 						.flatMap((entry) => entry.roles)
+						// Порядок строк из БД не контракт: в интерфейсе ждём «юрист, экономист».
+						.sort(
+							(a, b) =>
+								approvalsModule.ROLES.indexOf(a) - approvalsModule.ROLES.indexOf(b)
+						)
 				: [];
 		return {
 			id: doc.id,
