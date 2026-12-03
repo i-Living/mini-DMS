@@ -89,6 +89,7 @@
 | `$env/dynamic/private` не видит `PUBLIC_API_URL` | private-модули скрывают `PUBLIC_*` | читать через `$env/dynamic/public` |
 | После действия данные не обновились | форма без `use:enhance` или действие вернуло `fail` | `use:enhance`; успех — `{ ok: true }` |
 | `window is not defined` на `/process` | `bpmn-js` импортирован на верхнем уровне | `await import('bpmn-js/lib/Viewer')` в `onMount` |
+| `vite build` → `does not provide an export named 'parse'` на шаге prerender | корневой `cookie@2` от `light-my-request` перекрывает `cookie@0.6` из `@sveltejs/kit` | `"cookie": "0.6.0"` в `dependencies` у `web` и `npm install` |
 
 ---
 

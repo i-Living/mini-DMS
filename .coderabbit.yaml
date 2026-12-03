@@ -31,8 +31,10 @@ reviews:
     - path: "web/**"
       instructions: >-
         Svelte 5: только руны ($props, $state, $derived), обработчики как пропсы (onclick), без
-        export let / on:click / <slot>. Мутации — через form actions в +page.server.ts с
-        redirect(303) при успехе и fail(400, {error}) при ошибке; браузер не ходит в API напрямую.
+        export let / on:click / <slot>. Мутации — через form actions в +page.server.ts: redirect(303)
+        при успехе, fail(<статус>, {error}) при ошибке, где статус по причине — 400 при валидации на
+        сервере, статус ответа API при его ошибке (400/404/409), 503 при недоступном API; браузер не
+        ходит в API напрямую.
         Поля форм — bind:value, иначе гидратация затирает ввод.
     - path: "**/*.spec.ts"
       instructions: >-
