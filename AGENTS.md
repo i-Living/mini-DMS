@@ -107,7 +107,7 @@ npm run build                  # сборка обоих воркспейсов
 
 | Переменная | Где | Пример |
 |---|---|---|
-| `DATABASE_URL` | api | `postgres://sed:***@localhost:5432/sed` |
+| `DATABASE_URL` | api | `postgres://sed:sed@localhost:5432/sed` |
 | `API_PORT` | api | `3000` |
 | `PUBLIC_API_URL` | web | `http://localhost:3000` |
 

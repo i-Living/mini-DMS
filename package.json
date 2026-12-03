@@ -1,0 +1,22 @@
+{
+  "name": "sibedge-lab",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": ["api", "web"],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "db:migrate": "npm run db:migrate --workspace api",
+    "db:migrate:undo": "npm run db:migrate:undo --workspace api",
+    "db:migrate:undo:all": "npm run db:migrate:undo:all --workspace api",
+    "build": "npm run build --workspace api && npm run build --workspace web",
+    "check": "npm run check --workspace api && npm run check --workspace web",
+    "test:e2e": "playwright test",
+    "acceptance": "npm run acceptance --workspace api",
+    "check:boundaries": "node scripts/check-boundaries.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.0",
+    "typescript": "5.9.3"
+  }
+}
