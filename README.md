@@ -58,7 +58,6 @@ Camunda в рантайме, сидеры: демо-документы созд�
 
 ## Идеи на потом
 
-- идемпотентность `POST /api/documents` по `Idempotency-Key`;
 - Camunda 8 Run + job worker отдельным скриптом;
 - RLS-политика на `documents`.
 

@@ -59,7 +59,7 @@ sibedge-lab/
   playwright.config.ts          testDir ./api/test/e2e
   api/
     config/config.cjs           конфиг sequelize-cli (CommonJS)
-    migrations/                 001…004: documents, versions, approvals, audit
+    migrations/                 001…005: documents, versions, approvals, audit, idempotency
     src/
       app.ts, server.ts         сборка Fastify, listen, проверка env
       platform/                 sequelize.ts, errors.ts
@@ -138,7 +138,9 @@ cwd, корневой `.env` они не видят). API читает env в `s
 Префикс `/api`, ошибки `{code, message}` со статусом 400/404/409, валидация — схемами Fastify (они же
 уходят в OpenAPI). Список эндпоинтов и формы ответов — `docs/PLAN.md` §7. После правки схем —
 `npm run types --workspace web` (API должен быть запущен). Актор берётся из заголовка `x-actor`
-(по умолчанию `user:demo`) — заглушка вместо авторизации, нужна для журнала.
+(по умолчанию `user:demo`) — заглушка вместо авторизации, нужна для журнала. `POST /api/documents`
+принимает необязательный `Idempotency-Key`: повтор с тем же телом возвращает сохранённый ответ, с
+другим — `409 IDEMPOTENCY_KEY_REUSED`.
 
 ## Фронтенд
 
@@ -166,9 +168,12 @@ cwd, корневой `.env` они не видят). API читает env в `s
 6. Подпись → «подписан»; повторная подпись и правка → 409 с внятным текстом.
 7. Отклонение с комментарием → «отклонён»; после правки повторная отправка → «на согласовании» с
    чистыми согласованиями.
+8. Два `POST /api/documents` с одним `Idempotency-Key` → один документ и одинаковый `regNumber`, в
+   аудите одна запись `document.created`; другое тело с тем же ключом → 409 `IDEMPOTENCY_KEY_REUSED`.
 
-Те же 7 сценариев прогоняет `api/scripts/acceptance.ts` и пишет протокол
-`docs/acceptance-protocol.md` («шаги → ожидание → результат → дата»). Это имитация ПМИ.
+Те же сценарии прогоняет `api/scripts/acceptance.ts` и пишет протокол
+`docs/acceptance-protocol.md` («шаги → ожидание → результат → дата»). Это имитация ПМИ. Восьмой
+сценарий есть только в нём: заголовка нет в интерфейсе, Playwright проверяет семь.
 
 ## Definition of Done
 
@@ -178,7 +183,7 @@ cwd, корневой `.env` они не видят). API читает env в `s
   `db:migrate:undo:all` + повторный `db:migrate` проходят.
 - [x] `npm run dev` — список, создание и весь цикл согласования проходятся руками.
 - [x] `/docs` и `/docs/json` отдают все эндпоинты из `docs/PLAN.md` §7.
-- [x] `npm run test:e2e` — 7 сценариев зелёные; `npm run acceptance` обновляет протокол (7 из 7).
+- [x] `npm run test:e2e` — 7 сценариев зелёные; `npm run acceptance` обновляет протокол (8 из 8).
 - [x] `/process` рисует схему и подсвечивает текущий шаг.
 - [x] `npm run check` и `npm run check:boundaries` проходят без ошибок.
 - [x] README: три команды запуска и скриншот карточки документа.

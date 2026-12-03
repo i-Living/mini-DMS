@@ -3,6 +3,7 @@
  * Запуск: npm run acceptance (нужны поднятые API и БД)
  */
 import { writeFileSync, mkdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,13 +14,14 @@ const OUT = process.env.ACCEPTANCE_OUT ?? fileURLToPath(new URL('../../docs/acce
 type Step = { action: string; expectation: string; actual: string };
 type Scenario = { id: number; title: string; steps: Step[]; passed: boolean; error?: string };
 
-async function call<T>(path: string, init?: { method?: string; body?: unknown; actor?: string }): Promise<{ status: number; body: T }> {
+async function call<T>(path: string, init?: { method?: string; body?: unknown; actor?: string; headers?: Record<string, string> }): Promise<{ status: number; body: T }> {
 	const response = await fetch(new URL(path, API), {
 		method: init?.method ?? 'GET',
 		headers: {
 			accept: 'application/json',
 			...(init?.body ? { 'content-type': 'application/json' } : {}),
-			'x-actor': init?.actor ?? 'user:demo'
+			'x-actor': init?.actor ?? 'user:demo',
+			...init?.headers
 		},
 		body: init?.body ? JSON.stringify(init.body) : undefined
 	});
@@ -154,6 +156,28 @@ results.push(await scenario(7, 'Отклонение и повторная от�
 		card.body.approvals.every((a) => a.decision === 'pending' && a.comment === null),
 		'согласования не пересозданы'
 	);
+}));
+
+results.push(await scenario(8, 'Идемпотентность создания', async (steps) => {
+	const key = randomUUID();
+	const body = { title: 'Документ с ключом идемпотентности' };
+	const first = await call<{ id: string; regNumber: string }>('/api/documents', { method: 'POST', body, headers: { 'idempotency-key': key } });
+	const second = await call<{ id: string; regNumber: string }>('/api/documents', { method: 'POST', body, headers: { 'idempotency-key': key } });
+	const reuse = await call<ApiErrorBody>('/api/documents', { method: 'POST', body: { title: 'Другое тело запроса' }, headers: { 'idempotency-key': key } });
+	assert(first.status === 201 && typeof first.body?.id === 'string', `первый запрос не создал документ: ${first.status}`);
+	const card = await call<Doc>(`/api/documents/${first.body.id}`);
+	const createdEvents = card.body.audit.filter((entry) => entry.action === 'document.created').length;
+	steps.push({
+		action: 'два POST с одним Idempotency-Key, затем POST с другим телом',
+		expectation: 'одинаковые id и regNumber, одна запись document.created, затем 409 IDEMPOTENCY_KEY_REUSED',
+		actual: `${first.body.regNumber} / ${second.body.regNumber}, document.created: ${createdEvents}, другое тело: ${reuse.status} ${reuse.body.code}`
+	});
+	assert(second.status === 201, `повтор вернул ${second.status}`);
+	assert(first.body.id === second.body.id, 'id разошлись');
+	assert(first.body.regNumber === second.body.regNumber, 'regNumber разошлись');
+	assert(createdEvents === 1, `записей document.created: ${createdEvents}`);
+	assert(reuse.status === 409, `повтор с другим телом вернул ${reuse.status}`);
+	assert(reuse.body.code === 'IDEMPOTENCY_KEY_REUSED', `код ошибки: ${reuse.body.code}`);
 }));
 
 const passed = results.filter((item) => item.passed).length;

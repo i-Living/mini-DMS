@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
+import { UniqueConstraintError } from 'sequelize';
 import { sequelize } from '../../platform/sequelize.ts';
 import { AppError } from '../../platform/errors.ts';
 import * as repo from './repository.ts';
 import * as audit from '../audit/public.ts';
 import * as approvalsModule from '../approvals/public.ts';
 import type { Document } from '../../models/document.ts';
+import type { IdempotencyKey } from '../../models/index.ts';
 import type { ApprovalDecision, ApprovalRole } from '../../models/approval.ts';
 
 export type DocumentView = {
@@ -15,14 +18,65 @@ export type DocumentView = {
 	waitingFor: ApprovalRole[];
 };
 
+export type CreatedDocument = { id: string; regNumber: string; status: string };
+
 function cannot(code: string, message: string, statusCode = 409): never {
 	throw new AppError(code, message, statusCode);
 }
 
+/** sha256 канонического JSON: ключи верхнего уровня отсортированы, порядок в теле не важен. */
+function hashBody(input: Record<string, unknown>): string {
+	const canonical = Object.fromEntries(
+		Object.keys(input)
+			.sort()
+			.map((key) => [key, input[key]])
+	);
+	return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+/** Нарушение unique-индекса именно по ключу идемпотентности, а не по другому полю. */
+function isIdempotencyKeyConflict(error: unknown): boolean {
+	if (!(error instanceof UniqueConstraintError)) return false;
+	const constraint = (error.parent as { constraint?: string }).constraint;
+	return 'key' in error.fields || constraint === 'idempotency_keys_pkey';
+}
+
+function replay(saved: IdempotencyKey, bodyHash: string): CreatedDocument {
+	if (saved.bodyHash !== bodyHash) {
+		cannot('IDEMPOTENCY_KEY_REUSED', 'Idempotency-Key уже использован с другим телом запроса');
+	}
+	return saved.response;
+}
+
 export async function create(
 	input: { title: string },
-	actor: string
-): Promise<{ id: string; regNumber: string; status: string }> {
+	actor: string,
+	idempotencyKey?: string
+): Promise<CreatedDocument> {
+	const bodyHash = hashBody(input);
+	if (!idempotencyKey) return insertDocument(input, actor, null);
+
+	const saved = await repo.findIdempotencyKey(idempotencyKey);
+	if (saved) return replay(saved, bodyHash);
+
+	try {
+		return await insertDocument(input, actor, { key: idempotencyKey, bodyHash });
+	} catch (error) {
+		// Гонка: параллельный запрос вставил тот же ключ первым. Его транзакция уже закоммичена
+		// (иначе unique-индекс не сработал бы), поэтому остаётся прочитать сохранённый ответ.
+		if (isIdempotencyKeyConflict(error)) {
+			const raced = await repo.findIdempotencyKey(idempotencyKey);
+			if (raced) return replay(raced, bodyHash);
+		}
+		throw error;
+	}
+}
+
+async function insertDocument(
+	input: { title: string },
+	actor: string,
+	key: { key: string; bodyHash: string } | null
+): Promise<CreatedDocument> {
 	const doc = await sequelize.transaction(async (t) => {
 		const created = await repo.createDocument(input, t);
 		await repo.insertVersion({ documentId: created.id, version: 1, body: '' }, t);
@@ -30,6 +84,13 @@ export async function create(
 			{ documentId: created.id, actor, action: 'document.created', payload: { title: input.title } },
 			t
 		);
+		if (key) {
+			await repo.deleteExpiredIdempotencyKeys(t);
+			await repo.saveIdempotencyKey(
+				{ ...key, response: { id: created.id, regNumber: created.regNumber, status: created.status } },
+				t
+			);
+		}
 		return created;
 	});
 	return { id: doc.id, regNumber: doc.regNumber, status: doc.status };

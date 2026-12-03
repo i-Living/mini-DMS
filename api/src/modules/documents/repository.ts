@@ -1,6 +1,7 @@
-import { QueryTypes } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
 import type { Transaction } from 'sequelize';
-import { Document, DocumentVersion } from '../../models/index.ts';
+import { Document, DocumentVersion, IdempotencyKey } from '../../models/index.ts';
+import type { IdempotencyResponse } from '../../models/idempotencyKey.ts';
 import type { DocumentStatus } from '../../models/document.ts';
 
 export async function nextRegNumber(tx: Transaction): Promise<string> {
@@ -53,4 +54,21 @@ export async function insertVersion(
 	tx: Transaction
 ) {
 	return DocumentVersion.create({ ...input }, { transaction: tx });
+}
+
+export async function findIdempotencyKey(key: string): Promise<IdempotencyKey | null> {
+	return IdempotencyKey.findByPk(key);
+}
+
+export async function saveIdempotencyKey(
+	input: { key: string; bodyHash: string; response: IdempotencyResponse },
+	tx: Transaction
+): Promise<void> {
+	await IdempotencyKey.create({ ...input }, { transaction: tx });
+}
+
+/** Ретеншен: у таблицы нет TTL, ключи старше суток убираются при каждой записи нового. */
+export async function deleteExpiredIdempotencyKeys(tx: Transaction): Promise<void> {
+	const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+	await IdempotencyKey.destroy({ where: { createdAt: { [Op.lt]: cutoff } }, transaction: tx });
 }

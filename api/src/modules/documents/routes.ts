@@ -39,6 +39,12 @@ export async function registerDocumentRoutes(app: FastifyInstance): Promise<void
 		{
 			schema: {
 				tags: ['documents'],
+				headers: {
+					type: 'object',
+					properties: {
+						'idempotency-key': { type: 'string', minLength: 1, maxLength: 128 }
+					}
+				},
 				body: documentSchemas.createDocumentBody,
 				response: {
 					201: {
@@ -55,7 +61,12 @@ export async function registerDocumentRoutes(app: FastifyInstance): Promise<void
 			}
 		},
 		async (request, reply) => {
-			const created = await documents.create(request.body as { title: string }, actorOf(request));
+			const key = request.headers['idempotency-key'];
+			const created = await documents.create(
+				request.body as { title: string },
+				actorOf(request),
+				typeof key === 'string' ? key : undefined
+			);
 			return reply.status(201).send(created);
 		}
 	);
