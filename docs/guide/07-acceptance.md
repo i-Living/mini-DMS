@@ -48,11 +48,15 @@ function fromEnvFile(path: string, key: string): string | undefined {
 	return line?.slice(line.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '');
 }
 
-/** Приоритет: переменная окружения → web/.env → api/.env (API_PORT) → штатный порт. */
+/**
+ * Приоритет: PUBLIC_API_URL из окружения → web/.env → API_PORT из окружения → api/.env → 3000.
+ * `API_PORT` в окружении важнее файла: `dotenv` не перетирает уже заданные переменные, значит
+ * API слушает именно порт из окружения, и Playwright должен проверять его же.
+ */
 const API_URL =
 	process.env.PUBLIC_API_URL ??
 	fromEnvFile('web/.env', 'PUBLIC_API_URL') ??
-	`http://localhost:${fromEnvFile('api/.env', 'API_PORT') ?? '3000'}`;
+	`http://localhost:${process.env.API_PORT ?? fromEnvFile('api/.env', 'API_PORT') ?? '3000'}`;
 
 export default defineConfig({
 	testDir: './api/test/e2e',
@@ -90,10 +94,11 @@ export default defineConfig({
 - **`webServer`** — массив из двух серверов. Playwright поднимает их сам, ждёт `url` и только потом
   начинает тесты. `reuseExistingServer: true` — если `npm run dev` уже запущен, ничего не
   перезапускается.
-- **`API_URL`** — тот же адрес, что `PUBLIC_API_URL` у веба. Приоритет: переменная окружения →
-  `web/.env` → `api/.env` (`API_PORT`) → `http://localhost:3000`. Конфиг не тянет dotenv-пакет, а
-  читает нужную строку из файла: иначе на нестандартном порту `webServer` ждал бы 3000 и падал по
-  таймауту, хотя `npm run dev` поднимает всё правильно.
+- **`API_URL`** — тот же адрес, что `PUBLIC_API_URL` у веба. Приоритет: `PUBLIC_API_URL` из
+  окружения → `web/.env` → `API_PORT` из окружения → `api/.env` → `http://localhost:3000`. Конфиг не
+  тянет dotenv-пакет, а читает нужную строку из файла: иначе на нестандартном порту `webServer` ждал
+  бы 3000 и падал по таймауту, хотя `npm run dev` поднимает всё правильно. `API_PORT` из окружения
+  важнее файла: `dotenv` не перетирает уже заданные переменные, значит API слушает именно его.
 - **`trace: 'retain-on-failure'`** — при падении остаётся трейс, который открывается
   `npx playwright show-trace`.
 

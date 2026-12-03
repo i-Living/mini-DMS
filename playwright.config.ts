@@ -10,11 +10,15 @@ function fromEnvFile(path: string, key: string): string | undefined {
 	return line?.slice(line.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '');
 }
 
-/** Приоритет: переменная окружения → web/.env → api/.env (API_PORT) → штатный порт. */
+/**
+ * Приоритет: PUBLIC_API_URL из окружения → web/.env → API_PORT из окружения → api/.env → 3000.
+ * `API_PORT` в окружении важнее файла: `dotenv` не перетирает уже заданные переменные, значит
+ * API слушает именно порт из окружения, и Playwright должен проверять его же.
+ */
 const API_URL =
 	process.env.PUBLIC_API_URL ??
 	fromEnvFile('web/.env', 'PUBLIC_API_URL') ??
-	`http://localhost:${fromEnvFile('api/.env', 'API_PORT') ?? '3000'}`;
+	`http://localhost:${process.env.API_PORT ?? fromEnvFile('api/.env', 'API_PORT') ?? '3000'}`;
 
 export default defineConfig({
 	testDir: './api/test/e2e',
