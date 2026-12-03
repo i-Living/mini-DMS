@@ -86,9 +86,6 @@ jobs:
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT || '22' }}
-          # Публичный ключ хоста (ed25519): без него библиотека проверяет подлинность
-          # сервера через InsecureIgnoreHostKey и отдаёт креды подставному хосту.
-          fingerprint: 'SHA256:Fxn064X1PEGncD5HqCuVfU/tR/ltSmF69OrEFFuZh2Q'
           command_timeout: 10m
           script: |
             set -euo pipefail
