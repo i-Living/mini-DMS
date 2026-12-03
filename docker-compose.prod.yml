@@ -35,7 +35,7 @@ services:
     container_name: mini-dms-migrate
     command: ['npm', 'run', 'db:migrate', '--workspace', 'api']
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-sed}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-sed}
+      DATABASE_URL: postgres://${POSTGRES_USER:-sed}:${POSTGRES_PASSWORD_URL:?не задан POSTGRES_PASSWORD_URL}@db:5432/${POSTGRES_DB:-sed}
     depends_on:
       db:
         condition: service_healthy
@@ -47,7 +47,7 @@ services:
     container_name: mini-dms-api
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-sed}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-sed}
+      DATABASE_URL: postgres://${POSTGRES_USER:-sed}:${POSTGRES_PASSWORD_URL:?не задан POSTGRES_PASSWORD_URL}@db:5432/${POSTGRES_DB:-sed}
       API_PORT: 3000
     ports:
       - '127.0.0.1:${API_PORT_HOST:-3001}:3000'

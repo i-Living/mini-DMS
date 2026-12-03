@@ -86,6 +86,9 @@ jobs:
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT || '22' }}
+          # Публичный ключ хоста (ed25519): без него библиотека проверяет подлинность
+          # сервера через InsecureIgnoreHostKey и отдаёт креды подставному хосту.
+          fingerprint: 'SHA256:Fxn064X1PEGncD5HqCuVfU/tR/ltSmF69OrEFFuZh2Q'
           command_timeout: 10m
           script: |
             set -euo pipefail
@@ -111,22 +114,29 @@ jobs:
             echo "=== Синхронизация с main ==="
             git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
             git fetch origin main
-            git checkout -f -B main origin/main
+            # Конфигурация и образы должны быть из одной ревизии: IMAGE_TAG — это SHA,
+            # по которому собраны образы. Если коммит недостижим из main, checkout упадёт
+            # до записи .env, и расхождения конфига с образами не будет.
+            git checkout -f -B main "${IMAGE_TAG}"
             git log --oneline -1
 
             echo "=== Пишем .env из секретов ==="
             : "${POSTGRES_PASSWORD:?секрет POSTGRES_PASSWORD не задан}"
-            cat > .env <<- EOF
-            POSTGRES_USER=sed
-            POSTGRES_DB=sed
-            POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-            PUBLIC_ORIGIN=${PUBLIC_ORIGIN}
-            API_IMAGE=${IMAGE_BASE_LC}-api
-            WEB_IMAGE=${IMAGE_BASE_LC}-web
-            IMAGE_TAG=${IMAGE_TAG}
-            API_PORT_HOST=3001
-            WEB_PORT_HOST=8084
-            EOF
+            # db получает пароль как есть, а в DATABASE_URL он должен быть
+            # URL-кодирован: sequelize декодирует %xx, и пароль с % исказится.
+            POSTGRES_PASSWORD_URL=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1], safe=""))' "${POSTGRES_PASSWORD}")
+            {
+              echo "POSTGRES_USER=sed"
+              echo "POSTGRES_DB=sed"
+              echo "POSTGRES_PASSWORD=${POSTGRES_PASSWORD}"
+              echo "POSTGRES_PASSWORD_URL=${POSTGRES_PASSWORD_URL}"
+              echo "PUBLIC_ORIGIN=${PUBLIC_ORIGIN}"
+              echo "API_IMAGE=${IMAGE_BASE_LC}-api"
+              echo "WEB_IMAGE=${IMAGE_BASE_LC}-web"
+              echo "IMAGE_TAG=${IMAGE_TAG}"
+              echo "API_PORT_HOST=3001"
+              echo "WEB_PORT_HOST=8084"
+            } > .env
             chmod 600 .env
 
             echo "=== Логин в GHCR ==="
@@ -177,10 +187,13 @@ jobs:
             fi
 
             echo "=== Уборка ==="
-            docker images "${IMAGE_BASE_LC}-api" "${IMAGE_BASE_LC}-web" --format '{{.Repository}}:{{.Tag}}' \
-              | grep -v ':latest$' \
-              | grep -v ":${IMAGE_TAG}$" \
-              | xargs -r docker rmi 2>/dev/null || true
+            # docker images принимает только один позиционный аргумент — по репозиторию на вызов.
+            for repo in "${IMAGE_BASE_LC}-api" "${IMAGE_BASE_LC}-web"; do
+              docker images "$repo" --format '{{.Repository}}:{{.Tag}}' \
+                | grep -v ':latest$' \
+                | grep -v ":${IMAGE_TAG}$" \
+                | xargs -r docker rmi 2>/dev/null || true
+            done
             docker image prune -f
             docker builder prune -f --filter 'until=168h'
 
