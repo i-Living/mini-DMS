@@ -234,6 +234,7 @@ export function signDocument(id: string): Promise<StatusResult> {
 	<h1 class="text-2xl font-bold">{doc.regNumber} — {doc.title}</h1>
 	<p class="mt-1 text-sm text-gray-600" data-testid="meta">
 		Статус: <strong data-testid="status">{STATUS_TITLES[doc.status]}</strong>, версия {doc.currentVersion}
+		· <a class="text-blue-700" href="/process?documentId={doc.id}">показать процесс</a>
 	</p>
 
 	{#if form?.error}
@@ -274,7 +275,17 @@ export function signDocument(id: string): Promise<StatusResult> {
 						<p class="text-sm text-gray-600">{approval.comment}</p>
 					{/if}
 					{#if doc.status === 'on_approval' && approval.decision === 'pending'}
-						<form method="POST" action="?/decision" use:enhance class="mt-2 flex flex-col gap-2">
+						<form
+							method="POST"
+							action="?/decision"
+							use:enhance={() => async ({ result, update }) => {
+								await update();
+								// Комментарий этой роли отработал: при повторной отправке документа поле не должно
+								// показывать текст прошлого решения.
+								if (result.type !== 'failure' && result.type !== 'error') comments[approval.role] = '';
+							}}
+							class="mt-2 flex flex-col gap-2"
+						>
 							<input type="hidden" name="role" value={approval.role} />
 							<textarea
 								name="comment"
@@ -350,8 +361,10 @@ export function signDocument(id: string): Promise<StatusResult> {
 ```
 
 Поля формы связаны через `bind:value`: введённый комментарий не пропадёт, если рядом успеет
-согласовать другая роль, а поле новой версии очищается после успешного сохранения — это делает
-callback у `use:enhance`. Без `bind:value` Svelte перерисует поле из `data`, и текст потеряется.
+согласовать другая роль. После успешного решения комментарий своей роли очищается — иначе он всплыл бы
+в поле, когда документ отправят на согласование повторно. Поле новой версии тоже очищается после
+успеха: и то и другое делает callback у `use:enhance`. Без `bind:value` Svelte перерисует поле из
+`data`, и текст потеряется.
 
 Если согласований ещё нет (черновик), вместо карточек показывается подсказка «Согласований пока нет:
 отправьте документ, и здесь появятся решения ролей». У текстовых полей есть `aria-label`: placeholder подписью не считается, а скринридер

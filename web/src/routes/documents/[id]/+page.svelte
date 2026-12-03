@@ -23,6 +23,7 @@
 	<h1 class="text-2xl font-bold">{doc.regNumber} — {doc.title}</h1>
 	<p class="mt-1 text-sm text-gray-600" data-testid="meta">
 		Статус: <strong data-testid="status">{STATUS_TITLES[doc.status]}</strong>, версия {doc.currentVersion}
+		· <a class="text-blue-700" href="/process?documentId={doc.id}">показать процесс</a>
 	</p>
 
 	{#if form?.error}
@@ -63,7 +64,17 @@
 						<p class="text-sm text-gray-600">{approval.comment}</p>
 					{/if}
 					{#if doc.status === 'on_approval' && approval.decision === 'pending'}
-						<form method="POST" action="?/decision" use:enhance class="mt-2 flex flex-col gap-2">
+						<form
+							method="POST"
+							action="?/decision"
+							use:enhance={() => async ({ result, update }) => {
+								await update();
+								// Комментарий этой роли отработал: при повторной отправке документа поле не должно
+								// показывать текст прошлого решения.
+								if (result.type !== 'failure' && result.type !== 'error') comments[approval.role] = '';
+							}}
+							class="mt-2 flex flex-col gap-2"
+						>
 							<input type="hidden" name="role" value={approval.role} />
 							<textarea
 								name="comment"

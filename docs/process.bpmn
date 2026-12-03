@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+	xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+	xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+	xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+	id="Definitions_1" targetNamespace="http://sibedge.local/sed">
+	<bpmn:process id="approval_process" name="Согласование документа" isExecutable="false">
+		<bpmn:startEvent id="start" name="Документ создан">
+			<bpmn:outgoing>flow_start_draft</bpmn:outgoing>
+		</bpmn:startEvent>
+		<bpmn:userTask id="task_draft" name="Черновик и версии">
+			<bpmn:incoming>flow_start_draft</bpmn:incoming>
+			<bpmn:outgoing>flow_draft_lawyer</bpmn:outgoing>
+			<bpmn:outgoing>flow_draft_economist</bpmn:outgoing>
+		</bpmn:userTask>
+		<bpmn:userTask id="task_lawyer" name="Согласование юриста">
+			<bpmn:incoming>flow_draft_lawyer</bpmn:incoming>
+			<bpmn:outgoing>flow_lawyer_gateway</bpmn:outgoing>
+		</bpmn:userTask>
+		<bpmn:userTask id="task_economist" name="Согласование экономиста">
+			<bpmn:incoming>flow_draft_economist</bpmn:incoming>
+			<bpmn:outgoing>flow_economist_gateway</bpmn:outgoing>
+		</bpmn:userTask>
+		<bpmn:exclusiveGateway id="gateway_all_approved" name="Все согласования?" default="flow_gateway_rejected">
+			<bpmn:incoming>flow_lawyer_gateway</bpmn:incoming>
+			<bpmn:incoming>flow_economist_gateway</bpmn:incoming>
+			<bpmn:outgoing>flow_gateway_sign</bpmn:outgoing>
+			<bpmn:outgoing>flow_gateway_rejected</bpmn:outgoing>
+		</bpmn:exclusiveGateway>
+		<bpmn:userTask id="task_sign" name="Подпись">
+			<bpmn:incoming>flow_gateway_sign</bpmn:incoming>
+			<bpmn:outgoing>flow_sign_end</bpmn:outgoing>
+		</bpmn:userTask>
+		<bpmn:endEvent id="end_signed" name="Подписан">
+			<bpmn:incoming>flow_sign_end</bpmn:incoming>
+		</bpmn:endEvent>
+		<bpmn:endEvent id="end_rejected" name="Отклонён">
+			<bpmn:incoming>flow_gateway_rejected</bpmn:incoming>
+		</bpmn:endEvent>
+		<bpmn:sequenceFlow id="flow_start_draft" sourceRef="start" targetRef="task_draft" />
+		<bpmn:sequenceFlow id="flow_draft_lawyer" sourceRef="task_draft" targetRef="task_lawyer" />
+		<bpmn:sequenceFlow id="flow_draft_economist" sourceRef="task_draft" targetRef="task_economist" />
+		<bpmn:sequenceFlow id="flow_lawyer_gateway" sourceRef="task_lawyer" targetRef="gateway_all_approved" />
+		<bpmn:sequenceFlow id="flow_economist_gateway" sourceRef="task_economist" targetRef="gateway_all_approved" />
+		<bpmn:sequenceFlow id="flow_gateway_sign" sourceRef="gateway_all_approved" targetRef="task_sign" />
+		<bpmn:sequenceFlow id="flow_gateway_rejected" sourceRef="gateway_all_approved" targetRef="end_rejected" />
+		<bpmn:sequenceFlow id="flow_sign_end" sourceRef="task_sign" targetRef="end_signed" />
+	</bpmn:process>
+	<bpmndi:BPMNDiagram id="BPMNDiagram_1">
+		<bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="approval_process">
+			<bpmndi:BPMNShape id="start_di" bpmnElement="start">
+				<dc:Bounds x="152" y="182" width="36" height="36" />
+				<bpmndi:BPMNLabel><dc:Bounds x="110" y="225" width="120" height="14" /></bpmndi:BPMNLabel>
+			</bpmndi:BPMNShape>
+			<bpmndi:BPMNShape id="task_draft_di" bpmnElement="task_draft">
+				<dc:Bounds x="240" y="160" width="100" height="80" />
+			</bpmndi:BPMNShape>
+			<bpmndi:BPMNShape id="task_lawyer_di" bpmnElement="task_lawyer">
+				<dc:Bounds x="430" y="80" width="100" height="80" />
+			</bpmndi:BPMNShape>
+			<bpmndi:BPMNShape id="task_economist_di" bpmnElement="task_economist">
+				<dc:Bounds x="430" y="240" width="100" height="80" />
+			</bpmndi:BPMNShape>
+			<bpmndi:BPMNShape id="gateway_di" bpmnElement="gateway_all_approved" isMarkerVisible="true">
+				<dc:Bounds x="610" y="175" width="50" height="50" />
+				<bpmndi:BPMNLabel><dc:Bounds x="575" y="143" width="120" height="27" /></bpmndi:BPMNLabel>
+			</bpmndi:BPMNShape>
+			<bpmndi:BPMNShape id="task_sign_di" bpmnElement="task_sign">
+				<dc:Bounds x="720" y="160" width="100" height="80" />
+			</bpmndi:BPMNShape>
+			<bpmndi:BPMNShape id="end_signed_di" bpmnElement="end_signed">
+				<dc:Bounds x="880" y="182" width="36" height="36" />
+				<bpmndi:BPMNLabel><dc:Bounds x="863" y="225" width="70" height="14" /></bpmndi:BPMNLabel>
+			</bpmndi:BPMNShape>
+			<bpmndi:BPMNShape id="end_rejected_di" bpmnElement="end_rejected">
+				<dc:Bounds x="722" y="320" width="36" height="36" />
+				<bpmndi:BPMNLabel><dc:Bounds x="704" y="363" width="72" height="14" /></bpmndi:BPMNLabel>
+			</bpmndi:BPMNShape>
+			<bpmndi:BPMNEdge id="flow_start_draft_di" bpmnElement="flow_start_draft">
+				<di:waypoint x="188" y="200" />
+				<di:waypoint x="240" y="200" />
+			</bpmndi:BPMNEdge>
+			<bpmndi:BPMNEdge id="flow_draft_lawyer_di" bpmnElement="flow_draft_lawyer">
+				<di:waypoint x="340" y="200" />
+				<di:waypoint x="390" y="200" />
+				<di:waypoint x="390" y="120" />
+				<di:waypoint x="430" y="120" />
+			</bpmndi:BPMNEdge>
+			<bpmndi:BPMNEdge id="flow_draft_economist_di" bpmnElement="flow_draft_economist">
+				<di:waypoint x="340" y="200" />
+				<di:waypoint x="390" y="200" />
+				<di:waypoint x="390" y="280" />
+				<di:waypoint x="430" y="280" />
+			</bpmndi:BPMNEdge>
+			<bpmndi:BPMNEdge id="flow_lawyer_gateway_di" bpmnElement="flow_lawyer_gateway">
+				<di:waypoint x="530" y="120" />
+				<di:waypoint x="635" y="120" />
+				<di:waypoint x="635" y="175" />
+			</bpmndi:BPMNEdge>
+			<bpmndi:BPMNEdge id="flow_economist_gateway_di" bpmnElement="flow_economist_gateway">
+				<di:waypoint x="530" y="280" />
+				<di:waypoint x="635" y="280" />
+				<di:waypoint x="635" y="225" />
+			</bpmndi:BPMNEdge>
+			<bpmndi:BPMNEdge id="flow_gateway_sign_di" bpmnElement="flow_gateway_sign">
+				<di:waypoint x="660" y="200" />
+				<di:waypoint x="720" y="200" />
+			</bpmndi:BPMNEdge>
+			<bpmndi:BPMNEdge id="flow_gateway_rejected_di" bpmnElement="flow_gateway_rejected">
+				<di:waypoint x="635" y="225" />
+				<di:waypoint x="635" y="338" />
+				<di:waypoint x="722" y="338" />
+			</bpmndi:BPMNEdge>
+			<bpmndi:BPMNEdge id="flow_sign_end_di" bpmnElement="flow_sign_end">
+				<di:waypoint x="820" y="200" />
+				<di:waypoint x="880" y="200" />
+			</bpmndi:BPMNEdge>
+		</bpmndi:BPMNPlane>
+	</bpmndi:BPMNDiagram>
+</bpmn:definitions>

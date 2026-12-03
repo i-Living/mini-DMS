@@ -111,7 +111,7 @@
 		<bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="approval_process">
 			<bpmndi:BPMNShape id="start_di" bpmnElement="start">
 				<dc:Bounds x="152" y="182" width="36" height="36" />
-				<bpmndi:BPMNLabel><dc:Bounds x="128" y="225" width="84" height="14" /></bpmndi:BPMNLabel>
+				<bpmndi:BPMNLabel><dc:Bounds x="110" y="225" width="120" height="14" /></bpmndi:BPMNLabel>
 			</bpmndi:BPMNShape>
 			<bpmndi:BPMNShape id="task_draft_di" bpmnElement="task_draft">
 				<dc:Bounds x="240" y="160" width="100" height="80" />
@@ -124,14 +124,14 @@
 			</bpmndi:BPMNShape>
 			<bpmndi:BPMNShape id="gateway_di" bpmnElement="gateway_all_approved" isMarkerVisible="true">
 				<dc:Bounds x="610" y="175" width="50" height="50" />
-				<bpmndi:BPMNLabel><dc:Bounds x="600" y="145" width="70" height="27" /></bpmndi:BPMNLabel>
+				<bpmndi:BPMNLabel><dc:Bounds x="575" y="143" width="120" height="27" /></bpmndi:BPMNLabel>
 			</bpmndi:BPMNShape>
 			<bpmndi:BPMNShape id="task_sign_di" bpmnElement="task_sign">
 				<dc:Bounds x="720" y="160" width="100" height="80" />
 			</bpmndi:BPMNShape>
 			<bpmndi:BPMNShape id="end_signed_di" bpmnElement="end_signed">
 				<dc:Bounds x="880" y="182" width="36" height="36" />
-				<bpmndi:BPMNLabel><dc:Bounds x="872" y="225" width="53" height="14" /></bpmndi:BPMNLabel>
+				<bpmndi:BPMNLabel><dc:Bounds x="863" y="225" width="70" height="14" /></bpmndi:BPMNLabel>
 			</bpmndi:BPMNShape>
 			<bpmndi:BPMNShape id="end_rejected_di" bpmnElement="end_rejected">
 				<dc:Bounds x="722" y="320" width="36" height="36" />
@@ -179,7 +179,6 @@
 		</bpmndi:BPMNPlane>
 	</bpmndi:BPMNDiagram>
 </bpmn:definitions>
-
 ```
 
 Что важно в этом файле:
@@ -219,22 +218,37 @@ export const STATUS_TO_BPMN: Record<DocumentStatus, string[]> = {
 ### 5.2 `web/src/routes/process/+page.server.ts`
 
 ```ts
-import { getDocument } from '$lib/api';
+import { getDocument, isApiError } from '$lib/api';
 import { STATUS_TO_BPMN } from '$lib/statuses';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url }) => {
 	const documentId = url.searchParams.get('documentId');
-	if (!documentId) return { document: null, activeIds: [] as string[] };
-	const document = await getDocument(documentId);
-	return {
-		document: { id: document.id, regNumber: document.regNumber, status: document.status },
-		activeIds: STATUS_TO_BPMN[document.status]
-	};
+	if (!documentId) return { document: null, activeIds: [] as string[], loadError: null };
+
+	try {
+		const document = await getDocument(documentId);
+		return {
+			document: { id: document.id, regNumber: document.regNumber, status: document.status },
+			activeIds: STATUS_TO_BPMN[document.status],
+			loadError: null
+		};
+	} catch (err) {
+		// Схема полезна и без документа: показываем её, а ошибку API — текстом над ней.
+		if (isApiError(err)) {
+			return { document: null, activeIds: [] as string[], loadError: err.message };
+		}
+		throw err;
+	}
 };
 ```
 
 Страница работает и без `documentId` — просто показывает схему без подсветки.
+
+Ошибку API `load` не выбрасывает, а отдаёт текстом (`loadError`): схема полезна и сама по себе, поэтому
+при удалённом документе или лежащем API страница рисует модель и пишет причину над ней, как список в
+главе 04. Исключение — не-`ApiError`: такие ошибки (`PUBLIC_API_URL` не задан, битый JSON) пробрасываем,
+иначе они замаскируются под «документ не найден».
 
 Теперь верните две ссылки, убранные до появления маршрута (в меню и в шапке карточки):
 
@@ -265,34 +279,53 @@ export const load: PageServerLoad = async ({ url }) => {
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { STATUS_TITLES } from '$lib/statuses';
+	import type { PageProps } from './$types';
 
-	type BpmnCanvas = { zoom: (value: string) => void; addMarker: (id: string, className: string) => void };
+	type BpmnCanvas = {
+		zoom: (value: string) => void;
+		addMarker: (id: string, className: string) => void;
+		removeMarker: (id: string, className: string) => void;
+	};
 	type BpmnViewerInstance = {
 		importXML: (xml: string) => Promise<unknown>;
 		get: (name: string) => unknown;
 		destroy: () => void;
 	};
 
-	let { data } = $props();
+	let { data }: PageProps = $props();
 	let container: HTMLDivElement;
 	let error = $state<string | null>(null);
+	let viewer = $state<BpmnViewerInstance | null>(null);
+	// Подсветку держим отдельно: при переходе между документами поиск по ?documentId меняется,
+	// компонент не пересоздаётся, а шаг должен переехать.
+	let marked: string[] = [];
+
+	$effect(() => {
+		const activeIds = data.activeIds;
+		if (!viewer) return;
+		const canvas = viewer.get('canvas') as BpmnCanvas;
+		for (const id of marked) canvas.removeMarker(id, 'active');
+		for (const id of activeIds) canvas.addMarker(id, 'active');
+		marked = activeIds;
+	});
 
 	onMount(() => {
-		let viewer: BpmnViewerInstance | null = null;
 		let cancelled = false;
 
 		(async () => {
 			try {
 				const [{ default: BpmnViewer }, xml] = await Promise.all([
 					import('bpmn-js/lib/Viewer'),
-					fetch('/process.bpmn').then((response) => response.text())
+					fetch('/process.bpmn').then((response) => {
+						if (!response.ok) throw new Error(`Не удалось загрузить схему: ${response.status}`);
+						return response.text();
+					})
 				]);
 				if (cancelled) return;
 				const instance = new BpmnViewer({ container }) as BpmnViewerInstance;
 				await instance.importXML(xml);
 				const canvas = instance.get('canvas') as BpmnCanvas;
 				canvas.zoom('fit-viewport');
-				for (const id of data.activeIds) canvas.addMarker(id, 'active');
 				viewer = instance;
 			} catch (cause) {
 				error = cause instanceof Error ? cause.message : String(cause);
@@ -302,6 +335,7 @@ export const load: PageServerLoad = async ({ url }) => {
 		return () => {
 			cancelled = true;
 			viewer?.destroy();
+			viewer = null;
 		};
 	});
 </script>
@@ -311,12 +345,27 @@ export const load: PageServerLoad = async ({ url }) => {
 <main class="mx-auto max-w-5xl p-6">
 	<h1 class="text-2xl font-bold">Схема согласования</h1>
 	{#if data.document}
-		<p class="mt-1 text-sm text-gray-600">
-			{data.document.regNumber} · статус: {STATUS_TITLES[data.document.status]}
+		<p class="mt-1 text-sm text-gray-600" data-testid="meta">
+			{data.document.regNumber} · статус: <strong data-testid="status"
+				>{STATUS_TITLES[data.document.status]}</strong
+			>
+		</p>
+	{:else}
+		<p class="mt-1 text-sm text-gray-600">Схема без подсветки: откройте её из карточки документа.</p>
+	{/if}
+	{#if data.loadError}
+		<p class="mt-2 rounded border border-red-300 bg-red-50 p-2 text-sm text-red-700" data-testid="load-error">
+			{data.loadError}
 		</p>
 	{/if}
 	{#if error}<p class="mt-2 text-red-600">{error}</p>{/if}
-	<div bind:this={container} class="mt-4 h-[420px] w-full rounded border bg-white" data-testid="bpmn"></div>
+	<div
+		bind:this={container}
+		class="mt-4 h-[420px] w-full rounded border bg-white"
+		role="img"
+		aria-label="Схема процесса согласования"
+		data-testid="bpmn"
+	></div>
 </main>
 
 <style>
@@ -347,7 +396,14 @@ export const load: PageServerLoad = async ({ url }) => {
 свой хеш и правило не сработает. `!important` нужен, потому что bpmn-js рисует stroke инлайновым
 стилем.
 
-### 6.5 Что делает `addMarker`
+### 6.5 Почему подсветка в `$effect`, а не в `onMount`
+
+При переходе `/process?documentId=A` → `/process?documentId=B` SvelteKit меняет только `data`:
+компонент не пересоздаётся, и `onMount` второй раз не сработает — подсветка осталась бы от прошлого
+документа. `$effect` срабатывает на изменение `data.activeIds`, снимает прежние маркеры через
+`removeMarker` и ставит новые.
+
+### 6.6 Что делает `addMarker`
 
 `canvas.addMarker(id, 'active')` добавляет элементу CSS-класс `active`. Дальше работает наше правило.
 Если id нет в схеме, bpmn-js молча ничего не сделает — поэтому опечатка в `STATUS_TO_BPMN` не даёт
@@ -357,7 +413,7 @@ export const load: PageServerLoad = async ({ url }) => {
 
 ## 7. Проверка
 
-1. Скопируйте модель в статику:
+1. Скопируйте модель в статику (в репозитории копия уже лежит, при правке модели обновляйте обе):
 
    ```bash
    cp docs/process.bpmn web/static/process.bpmn
@@ -410,7 +466,7 @@ export const load: PageServerLoad = async ({ url }) => {
 | Симптом | Причина | Лечение |
 |---|---|---|
 | `ReferenceError: window is not defined` при загрузке `/process` | `bpmn-js` импортирован на верхнем уровне | импорт внутри `onMount` |
-| Схема пустая, ошибок нет | не загрузился XML (`/process.bpmn` 404) | проверить `web/static/process.bpmn` |
+| «Не удалось загрузить схему: 404» | `web/static/process.bpmn` нет или переименован | вернуть файл, сверить `diff` с `docs/process.bpmn` |
 | Подсветки нет | в `addMarker` переданы чужие id | сверить с `docs/process.bpmn` |
 | Класс есть, цвет не меняется | правило без `:global()` или без `!important` | как в примере выше |
 | Схема вылезает за контейнер | нет высоты у контейнера | `h-[420px]` и `zoom('fit-viewport')` |
