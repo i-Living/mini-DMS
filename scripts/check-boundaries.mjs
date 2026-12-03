@@ -1,13 +1,14 @@
 /**
  * Проверяет, что модули не импортируют внутренности друг друга.
- * Разрешено: modules/<чужой>/public.ts. Запрещено: всё остальное в чужом модуле.
+ * Разрешено: ровно modules/<чужой>/public.ts. Запрещено: всё остальное в чужом модуле.
  *
- * Учитывает относительные пути (`../approvals/service`), побочные `import '…'`,
- * динамические `import('…')` и не считает импортом текст в комментариях.
+ * Импорты ищутся разбором TypeScript, а не регулярками: тогда комментарии и строки не могут
+ * ни спрятать настоящий импорт, ни выдать себя за него.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const ROOT = fileURLToPath(new URL('../api/src/modules', import.meta.url));
 
@@ -19,35 +20,46 @@ function walk(dir) {
 	});
 }
 
-/** Комментарий с примером импорта — не импорт: вырезаем до поиска. */
-function stripComments(source) {
-	return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+/** `import … from '…'`, побочный `import '…'`, реэкспорт и динамический `import('…')`. */
+function collectSpecifiers(file, source) {
+	const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+	const specifiers = [];
+	const visit = (node) => {
+		if (
+			(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+			node.moduleSpecifier &&
+			ts.isStringLiteral(node.moduleSpecifier)
+		) {
+			specifiers.push(node.moduleSpecifier.text);
+		} else if (
+			ts.isCallExpression(node) &&
+			node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+			node.arguments[0] &&
+			ts.isStringLiteral(node.arguments[0])
+		) {
+			specifiers.push(node.arguments[0].text);
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(parsed);
+	return specifiers;
 }
-
-const IMPORT_PATTERNS = [
-	/from\s+['"]([^'"]+)['"]/g, // import { x } from '…'
-	/^\s*import\s+['"]([^'"]+)['"]/gm, // import '…'
-	/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g // import('…')
-];
 
 const problems = new Set();
 for (const file of walk(ROOT)) {
 	// Владелец — каталог модуля, а не имя файла: routes.ts тоже принадлежит documents.
 	const owner = relative(ROOT, file).split(sep)[0];
-	const source = stripComments(readFileSync(file, 'utf8'));
-	for (const pattern of IMPORT_PATTERNS) {
-		for (const match of source.matchAll(pattern)) {
-			const specifier = match[1];
-			const resolved = specifier.startsWith('.') ? resolve(dirname(file), specifier) : specifier;
-			const parts = resolved.split(/[\\/]/);
-			const at = parts.lastIndexOf('modules');
-			if (at === -1 || at + 2 >= parts.length) continue;
-			const targetModule = parts[at + 1];
-			const targetFile = basename(parts[at + 2]);
-			if (targetModule === owner) continue;
-			if (targetFile === 'public' || targetFile === 'public.ts') continue;
-			problems.add(`${relative(process.cwd(), file)}: импорт ${specifier}`);
-		}
+	for (const specifier of collectSpecifiers(file, readFileSync(file, 'utf8'))) {
+		const resolved = specifier.startsWith('.') ? resolve(dirname(file), specifier) : specifier;
+		const parts = resolved.split(/[\\/]/);
+		const at = parts.lastIndexOf('modules');
+		if (at === -1) continue;
+		const targetModule = parts[at + 1];
+		if (!targetModule || targetModule === owner) continue;
+		// Наружу отдаётся ровно `public.ts`: `public/internal.ts` — тоже внутренность.
+		const rest = parts.slice(at + 2).filter(Boolean);
+		const isPublic = rest.length === 1 && basename(rest[0]) === 'public.ts';
+		if (!isPublic) problems.add(`${relative(process.cwd(), file)}: импорт ${specifier}`);
 	}
 }
 

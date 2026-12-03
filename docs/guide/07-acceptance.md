@@ -359,8 +359,17 @@ results.push(await scenario(1, 'Создание документа', async (ste
 let workDoc = '';
 let workDocError = '';
 try {
-	const created = await call<{ id: string }>('/api/documents', { method: 'POST', body: { title: 'Документ для сценариев' } });
-	workDoc = created.body.id;
+	const created = await call<{ id?: string; code?: string; message?: string }>('/api/documents', {
+		method: 'POST',
+		body: { title: 'Документ для сценариев' }
+	});
+	// Статус и непустой id: на 400 API вернёт `{code, message}` без id, и проверка `!== ''` пропустила
+	// бы undefined, отправив остальные сценарии в `/api/documents/undefined`.
+	if (created.status !== 201 || !created.body?.id) {
+		workDocError = `API не создал документ: ${created.status} ${created.body?.code ?? ''} ${created.body?.message ?? ''}`.trim();
+	} else {
+		workDoc = created.body.id;
+	}
 } catch (error) {
 	workDocError = error instanceof Error ? error.message : String(error);
 }
@@ -474,6 +483,10 @@ if (passed !== results.length) process.exit(1);
 
 Что здесь важно:
 
+- **Подготовка `workDoc` не роняет отчёт.** Создание документа обёрнуто в try, проверяются статус
+  201 и непустой `id`: на 400 API отдаёт `{code, message}` без `id`, и сценарии 2–6 отправили бы
+  запросы в `/api/documents/undefined`. При сбое они попадают в протокол как «провалено» с причиной,
+  а файл всё равно записывается.
 - **Путь к протоколу считается от файла скрипта** (`new URL('../../docs/…', import.meta.url)`), а не
   от текущей папки: скрипт запускается из `api/`, а файл должен лежать в `docs/` корня.
 - **Каждый сценарий возвращает шаги и результат.** Протокол не «написан», а собран из фактических
@@ -523,14 +536,15 @@ npm run acceptance             # из корня
 ```js
 /**
  * Проверяет, что модули не импортируют внутренности друг друга.
- * Разрешено: modules/<чужой>/public.ts. Запрещено: всё остальное в чужом модуле.
+ * Разрешено: ровно modules/<чужой>/public.ts. Запрещено: всё остальное в чужом модуле.
  *
- * Учитывает относительные пути (`../approvals/service`), побочные `import '…'`,
- * динамические `import('…')` и не считает импортом текст в комментариях.
+ * Импорты ищутся разбором TypeScript, а не регулярками: тогда комментарии и строки не могут
+ * ни спрятать настоящий импорт, ни выдать себя за него.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const ROOT = fileURLToPath(new URL('../api/src/modules', import.meta.url));
 
@@ -542,35 +556,46 @@ function walk(dir) {
 	});
 }
 
-/** Комментарий с примером импорта — не импорт: вырезаем до поиска. */
-function stripComments(source) {
-	return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+/** `import … from '…'`, побочный `import '…'`, реэкспорт и динамический `import('…')`. */
+function collectSpecifiers(file, source) {
+	const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+	const specifiers = [];
+	const visit = (node) => {
+		if (
+			(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+			node.moduleSpecifier &&
+			ts.isStringLiteral(node.moduleSpecifier)
+		) {
+			specifiers.push(node.moduleSpecifier.text);
+		} else if (
+			ts.isCallExpression(node) &&
+			node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+			node.arguments[0] &&
+			ts.isStringLiteral(node.arguments[0])
+		) {
+			specifiers.push(node.arguments[0].text);
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(parsed);
+	return specifiers;
 }
-
-const IMPORT_PATTERNS = [
-	/from\s+['"]([^'"]+)['"]/g, // import { x } from '…'
-	/^\s*import\s+['"]([^'"]+)['"]/gm, // import '…'
-	/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g // import('…')
-];
 
 const problems = new Set();
 for (const file of walk(ROOT)) {
 	// Владелец — каталог модуля, а не имя файла: routes.ts тоже принадлежит documents.
 	const owner = relative(ROOT, file).split(sep)[0];
-	const source = stripComments(readFileSync(file, 'utf8'));
-	for (const pattern of IMPORT_PATTERNS) {
-		for (const match of source.matchAll(pattern)) {
-			const specifier = match[1];
-			const resolved = specifier.startsWith('.') ? resolve(dirname(file), specifier) : specifier;
-			const parts = resolved.split(/[\\/]/);
-			const at = parts.lastIndexOf('modules');
-			if (at === -1 || at + 2 >= parts.length) continue;
-			const targetModule = parts[at + 1];
-			const targetFile = basename(parts[at + 2]);
-			if (targetModule === owner) continue;
-			if (targetFile === 'public' || targetFile === 'public.ts') continue;
-			problems.add(`${relative(process.cwd(), file)}: импорт ${specifier}`);
-		}
+	for (const specifier of collectSpecifiers(file, readFileSync(file, 'utf8'))) {
+		const resolved = specifier.startsWith('.') ? resolve(dirname(file), specifier) : specifier;
+		const parts = resolved.split(/[\\/]/);
+		const at = parts.lastIndexOf('modules');
+		if (at === -1) continue;
+		const targetModule = parts[at + 1];
+		if (!targetModule || targetModule === owner) continue;
+		// Наружу отдаётся ровно `public.ts`: `public/internal.ts` — тоже внутренность.
+		const rest = parts.slice(at + 2).filter(Boolean);
+		const isPublic = rest.length === 1 && basename(rest[0]) === 'public.ts';
+		if (!isPublic) problems.add(`${relative(process.cwd(), file)}: импорт ${specifier}`);
 	}
 }
 
@@ -603,15 +628,26 @@ npm run check:boundaries
 Оба случая проверены: каждый даёт код 1 и строку вида
 `api/src/modules/documents/service.ts: импорт ../approvals/service`.
 
-Ещё три вещи, которые ловит полная версия:
+Ещё четыре вещи, которые ловит полная версия:
 
 - **файлы с другими именами** (`routes.ts`, `index.ts`) — владелец определяется по каталогу модуля,
   иначе импорт чужого `routes.ts` проходил незамеченным;
 - **динамический `import('…')`** со строковым путём;
-- **комментарии не считаются импортом**: `// Пример: import … from '../approvals/service.ts'`
-  больше не роняет проверку.
+- **комментарии и строки** не считаются импортом: `// import … from '../approvals/service.ts'` и
+  `const example = "from '../approvals/service.ts'"` проходят, а настоящий импорт с тем же путём —
+  нет;
+- **вложенный `public`**: разрешён ровно `modules/<чужой>/public.ts`, а `public/internal.ts` — уже
+  внутренность.
 
-Проверено каждым случаем отдельно: нарушение даёт код 1, комментарий и `public.ts` проходят.
+Регулярки этот набор не тянут: строка с текстом импорта или кавычка `'/*'` внутри кода ломают и
+поиск, и вырезание комментариев. Поэтому спецификаторы собираются разбором TypeScript
+(`ts.createSourceFile` + обход узлов) — `typescript` уже есть в корневых devDependencies.
+
+Проверено каждым случаем отдельно: нарушение даёт код 1, комментарий, строка, `public.ts` и свой
+`repository` проходят.
+
+Импорт без расширения (`../approvals/public`) считается нарушением: в проекте `nodenext`, и
+относительные импорты пишутся с явным `.ts` — иначе цель просто не разрешится.
 
 ---
 

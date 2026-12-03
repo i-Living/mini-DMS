@@ -60,8 +60,17 @@ results.push(await scenario(1, 'Создание документа', async (ste
 let workDoc = '';
 let workDocError = '';
 try {
-	const created = await call<{ id: string }>('/api/documents', { method: 'POST', body: { title: 'Документ для сценариев' } });
-	workDoc = created.body.id;
+	const created = await call<{ id?: string; code?: string; message?: string }>('/api/documents', {
+		method: 'POST',
+		body: { title: 'Документ для сценариев' }
+	});
+	// Статус и непустой id: на 400 API вернёт `{code, message}` без id, и проверка `!== ''` пропустила
+	// бы undefined, отправив остальные сценарии в `/api/documents/undefined`.
+	if (created.status !== 201 || !created.body?.id) {
+		workDocError = `API не создал документ: ${created.status} ${created.body?.code ?? ''} ${created.body?.message ?? ''}`.trim();
+	} else {
+		workDoc = created.body.id;
+	}
 } catch (error) {
 	workDocError = error instanceof Error ? error.message : String(error);
 }
