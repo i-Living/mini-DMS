@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { STATUS_TITLES } from '$lib/statuses';
+	import StatusPill from '$lib/components/StatusPill.svelte';
 	import type { PageProps } from './$types';
 
 	type BpmnCanvas = {
-		zoom: (value: string) => void;
+		zoom: { (): number; (value: number | 'fit-viewport'): void };
 		addMarker: (id: string, className: string) => void;
 		removeMarker: (id: string, className: string) => void;
 	};
@@ -60,39 +60,122 @@
 			viewer = null;
 		};
 	});
+
+	function canvas(): BpmnCanvas | null {
+		return viewer ? (viewer.get('canvas') as BpmnCanvas) : null;
+	}
+
+	function zoom(factor: number): void {
+		const instance = canvas();
+		if (!instance) return;
+		// Те же пределы, что у bpmn-js: схема не должна уехать в точку или раздуться.
+		const next = Math.min(4, Math.max(0.2, instance.zoom() * factor));
+		instance.zoom(next);
+	}
+
+	function fit(): void {
+		canvas()?.zoom('fit-viewport');
+	}
 </script>
 
-<svelte:head><title>Схема процесса</title></svelte:head>
+<svelte:head><title>Схема процесса — мини-сэд</title></svelte:head>
 
-<main class="mx-auto max-w-5xl p-6">
-	<h1 class="text-2xl font-bold">Схема согласования</h1>
-	{#if data.document}
-		<p class="mt-1 text-sm text-gray-600" data-testid="meta">
-			{data.document.regNumber} · статус: <strong data-testid="status"
-				>{STATUS_TITLES[data.document.status]}</strong
-			>
-		</p>
-	{:else}
-		<p class="mt-1 text-sm text-gray-600">Схема без подсветки: откройте её из карточки документа.</p>
-	{/if}
+<div class="flex h-full flex-col px-5 pb-5">
+	<header class="flex flex-wrap items-end justify-between gap-4 pb-4 pt-5">
+		<div class="min-w-0">
+			<h1 class="text-[22px] font-semibold tracking-[-0.4px]">Схема процесса</h1>
+			{#if data.document}
+				<p class="mt-1.5 truncate font-mono text-[11px] text-muted">
+					{data.document.regNumber} · {data.document.title}
+				</p>
+			{:else}
+				<p class="mt-1.5 font-mono text-[11px] text-muted">
+					без подсветки — откройте схему со страницы документа
+				</p>
+			{/if}
+		</div>
+
+		{#if data.document}
+			<div class="flex flex-wrap items-center gap-2.5">
+				<StatusPill status={data.document.status} testid="status" />
+				<a class="btn btn-ghost" href="/documents/{data.document.id}">к документу →</a>
+			</div>
+		{/if}
+	</header>
+
 	{#if data.loadError}
-		<p class="mt-2 rounded border border-red-300 bg-red-50 p-2 text-sm text-red-700" data-testid="load-error">
-			{data.loadError}
-		</p>
+		<p
+			class="mb-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-[12px] text-danger"
+			data-testid="load-error">{data.loadError}</p
+		>
 	{/if}
-	{#if error}<p class="mt-2 text-red-600">{error}</p>{/if}
-	<div
-		bind:this={container}
-		class="mt-4 h-[420px] w-full rounded border bg-white"
-		role="img"
-		aria-label="Схема процесса согласования"
-		data-testid="bpmn"
-	></div>
-</main>
+	{#if error}
+		<p class="mb-3 text-[12px] text-danger">{error}</p>
+	{/if}
+
+	<section
+		class="bpmn-canvas flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-line"
+	>
+		<div
+			bind:this={container}
+			class="min-h-[380px] flex-1"
+			role="img"
+			aria-label="Схема процесса согласования"
+			data-testid="bpmn"
+		></div>
+
+		<div
+			class="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface2 px-3.5 py-2.5"
+		>
+			<div class="flex flex-wrap items-center gap-[18px] text-[10px] text-muted">
+				<span class="flex items-center gap-1.5">
+					<span
+						class="h-2.5 w-2.5 rounded-[2px] border"
+						style="background: #fff4dc; border-color: #d99000"
+					></span>
+					активный шаг
+				</span>
+				<span class="flex items-center gap-1.5">
+					<span
+						class="h-2.5 w-2.5 rounded-[2px] border"
+						style="background: #ffffff; border-color: #222222"
+					></span>
+					этап процесса
+				</span>
+				<span class="font-mono text-[9.5px] text-dim">docs/process.bpmn · bpmn-js 18</span>
+			</div>
+
+			<div class="flex shrink-0 items-center gap-1 rounded-md border border-line px-1 py-0.5">
+				<button
+					type="button"
+					class="icon-btn"
+					aria-label="Уменьшить масштаб"
+					title="Уменьшить масштаб"
+					onclick={() => zoom(1 / 1.15)}>−</button
+				>
+				<button
+					type="button"
+					class="icon-btn"
+					aria-label="Увеличить масштаб"
+					title="Увеличить масштаб"
+					onclick={() => zoom(1.15)}>+</button
+				>
+				<button
+					type="button"
+					class="icon-btn"
+					aria-label="Вписать схему"
+					title="Вписать схему"
+					onclick={fit}>⤢</button
+				>
+			</div>
+		</div>
+	</section>
+</div>
 
 <style>
+	/* Единственная кастомизация штатного рендера bpmn-js: маркер active уже ставится из кода. */
 	:global(.djs-element.active .djs-visual > :nth-child(1)) {
-		stroke: #2563eb !important;
-		stroke-width: 2.5px !important;
+		fill: #fff4dc !important;
+		stroke: #d99000 !important;
 	}
 </style>

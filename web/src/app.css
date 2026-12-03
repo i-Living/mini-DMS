@@ -1,1 +1,352 @@
 @import 'tailwindcss';
+
+/*
+ * Токены интерфейса. Значения — из макетов designs/mini-sed (направление «Пульт»).
+ * Семантика одна на обе темы, меняются только значения; статусы — единственное,
+ * что перекрашивается целиком под поверхность темы.
+ */
+:root {
+	color-scheme: dark;
+	--bg: #0c1015;
+	--surface: #12181f;
+	--surface2: #18212b;
+	--border: #243040;
+	--border-strong: #526882;
+	--text: #e7eef6;
+	--muted: #93a1b2;
+	--dim: #7a8798;
+	--accent: #c9f26a;
+	--accent-ink: #16210a;
+	--accent-soft: #26301b;
+	--accent-strong: #c9f26a;
+	--ok: #5bd3b3;
+	--warn: #f3b85b;
+	--danger: #ff7b72;
+	--st-draft: #93a1b2;
+	--st-on_approval: #f3b85b;
+	--st-approved: #5bd3b3;
+	--st-rejected: #ff7b72;
+	--st-signed: #c9f26a;
+	--ui-font: Inter, 'Segoe UI', system-ui, -apple-system, sans-serif;
+	--mono-font: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+}
+
+:root[data-theme='light'] {
+	color-scheme: light;
+	--bg: #f2f5f8;
+	--surface: #ffffff;
+	--surface2: #f6f8fa;
+	--border: #dce3ea;
+	--border-strong: #8493a2;
+	--text: #0f1720;
+	--muted: #54616e;
+	--dim: #63707d;
+	--accent: #c9f26a;
+	--accent-ink: #16210a;
+	--accent-soft: #eff7d9;
+	--accent-strong: #5e7f0a;
+	--ok: #0b6b4f;
+	--warn: #9a6200;
+	--danger: #c0392b;
+	--st-draft: #54616e;
+	--st-on_approval: #9a6200;
+	--st-approved: #0b6b4f;
+	--st-rejected: #c0392b;
+	--st-signed: #1e2a38;
+}
+
+@theme inline {
+	--color-bg: var(--bg);
+	--color-surface: var(--surface);
+	--color-surface2: var(--surface2);
+	--color-line: var(--border);
+	--color-line-strong: var(--border-strong);
+	--color-text: var(--text);
+	--color-muted: var(--muted);
+	--color-dim: var(--dim);
+	--color-accent: var(--accent);
+	--color-accent-ink: var(--accent-ink);
+	--color-accent-soft: var(--accent-soft);
+	--color-accent-strong: var(--accent-strong);
+	--color-ok: var(--ok);
+	--color-warn: var(--warn);
+	--color-danger: var(--danger);
+	--font-sans: var(--ui-font);
+	--font-mono: var(--mono-font);
+}
+
+@layer base {
+	html,
+	body {
+		height: 100%;
+	}
+
+	body {
+		background: var(--bg);
+		color: var(--text);
+		font-family: var(--ui-font);
+		font-size: 13px;
+		line-height: 1.35;
+		-webkit-font-smoothing: antialiased;
+	}
+
+	::selection {
+		background: var(--accent-soft);
+	}
+
+	:focus-visible {
+		outline: 2px solid var(--border-strong);
+		outline-offset: 2px;
+	}
+
+	* {
+		scrollbar-width: thin;
+		scrollbar-color: var(--border) transparent;
+	}
+}
+
+/* Служебная метка: 9–10 px, моно, капс. Так подписаны все разделы макета. */
+.mono-label {
+	font-family: var(--mono-font);
+	font-size: 9px;
+	line-height: 1.2;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: var(--dim);
+}
+
+/* Тон статуса: цвет точки, текста и подложки чипа. */
+.tone-draft {
+	--status-color: var(--st-draft);
+}
+.tone-on_approval {
+	--status-color: var(--st-on_approval);
+}
+.tone-approved {
+	--status-color: var(--st-approved);
+}
+.tone-rejected {
+	--status-color: var(--st-rejected);
+}
+.tone-signed {
+	--status-color: var(--st-signed);
+}
+.tone-lawyer {
+	--status-color: var(--warn);
+}
+.tone-economist {
+	--status-color: var(--ok);
+}
+
+.status {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px;
+	border-radius: 4px;
+	background: color-mix(in srgb, var(--status-color) 12%, var(--surface));
+	color: var(--status-color);
+	font-size: 10.5px;
+	font-weight: 500;
+	line-height: 1;
+	white-space: nowrap;
+}
+
+.status::before {
+	content: '';
+	width: 5px;
+	height: 5px;
+	border-radius: 999px;
+	background: var(--status-color);
+	flex: none;
+}
+
+.dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 999px;
+	background: var(--status-color);
+	flex: none;
+}
+
+.tint-warn {
+	background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+}
+
+.tint-ok {
+	background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+}
+
+.avatar {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 4px;
+	font-size: 9.5px;
+	font-weight: 600;
+	line-height: 1;
+	border: 1px solid color-mix(in srgb, var(--status-color) 38%, var(--surface));
+	background: color-mix(in srgb, var(--status-color) 15%, var(--surface));
+	color: var(--status-color);
+}
+
+.avatar-lg {
+	width: 22px;
+	height: 22px;
+	font-size: 10.5px;
+}
+
+.chip {
+	display: inline-flex;
+	align-items: center;
+	padding: 3px 7px;
+	border: 1px solid var(--border);
+	border-radius: 4px;
+	font-family: var(--mono-font);
+	font-size: 10.5px;
+	color: var(--muted);
+	line-height: 1.15;
+	white-space: nowrap;
+}
+
+.panel {
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+}
+
+.btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	border-radius: 6px;
+	font-size: 11.5px;
+	font-weight: 600;
+	line-height: 1.2;
+	padding: 9px 14px;
+	white-space: nowrap;
+	cursor: pointer;
+	transition:
+		background-color 0.15s,
+		border-color 0.15s,
+		color 0.15s,
+		filter 0.15s;
+}
+
+.btn:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.btn-primary {
+	background: var(--accent);
+	color: var(--accent-ink);
+}
+
+:root[data-theme='light'] .btn-primary {
+	background: var(--text);
+	color: var(--accent);
+}
+
+.btn-primary:hover {
+	filter: brightness(1.05);
+}
+
+.btn-ghost {
+	padding: 8px 12px;
+	border: 1px solid var(--border);
+	color: var(--muted);
+	font-weight: 400;
+	background: transparent;
+}
+
+.btn-ghost:hover {
+	border-color: var(--border-strong);
+	color: var(--text);
+}
+
+.btn-danger {
+	padding: 7px 12px;
+	border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--surface));
+	color: var(--danger);
+	font-weight: 500;
+	font-size: 10.5px;
+	background: transparent;
+}
+
+.btn-danger:hover {
+	background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+.btn-mini {
+	padding: 7px 12px;
+	font-size: 10.5px;
+	background: var(--accent);
+	color: var(--accent-ink);
+}
+
+:root[data-theme='light'] .btn-mini {
+	background: var(--text);
+	color: var(--accent);
+}
+
+.input {
+	background: var(--bg);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	color: var(--text);
+	transition:
+		border-color 0.15s,
+		background-color 0.15s;
+}
+
+.input::placeholder {
+	color: var(--dim);
+}
+
+.input:focus {
+	outline: none;
+	border-color: var(--border-strong);
+}
+
+.row-bar {
+	background: transparent;
+	transition: background-color 0.15s;
+}
+
+.group:hover .row-bar,
+.group:focus-within .row-bar {
+	background: var(--status-color);
+}
+
+.icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	border-radius: 4px;
+	color: var(--muted);
+	font-size: 13px;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.icon-btn:hover {
+	background: var(--surface);
+	color: var(--text);
+}
+
+/* Холст bpmn-js остаётся белым в обеих темах: это условие штатного рендера фигур. */
+.bpmn-canvas {
+	background: #ffffff;
+	border-color: var(--border);
+}
+
+:root[data-theme='light'] .bpmn-canvas {
+	border-color: var(--border-strong);
+	box-shadow: 0 2px 10px rgb(15 23 32 / 0.09);
+}

@@ -1,5 +1,5 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { createDocument, isApiError, listDocuments } from '$lib/api';
+import { createDocument, isApiError } from '$lib/api';
 import { DOCUMENT_STATUSES } from '$lib/statuses';
 import type { DocumentStatus, CreatedDocument } from '$lib/types';
 import type { Actions, PageServerLoad } from './$types';
@@ -8,15 +8,19 @@ function parseStatus(value: string | null): DocumentStatus | undefined {
 	return DOCUMENT_STATUSES.find((status) => status === value);
 }
 
-export const load: PageServerLoad = async ({ url }) => {
-	const status = parseStatus(url.searchParams.get('status'));
-	try {
-		return { documents: await listDocuments(status), status: status ?? null, loadError: null };
-	} catch (error) {
-		// Недоступный API приходит как ApiError со статусом 503; остальное — настоящая ошибка.
-		if (isApiError(error)) return { documents: [], status: status ?? null, loadError: error.message };
-		throw error;
-	}
+export const load: PageServerLoad = async ({ url, parent }) => {
+	// Реестр уже загружен каркасом: здесь только фильтр и его счётчики.
+	const { documents, counts, railError } = await parent();
+	const status = parseStatus(url.searchParams.get('status')) ?? null;
+
+	return {
+		documents: status ? documents.filter((doc) => doc.status === status) : documents,
+		counts,
+		waiting: counts.waiting,
+		status,
+		// Ошибка API приходит из каркаса: рейл без счётчиков и текст над таблицей.
+		loadError: railError
+	};
 };
 
 export const actions: Actions = {
