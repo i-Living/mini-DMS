@@ -84,7 +84,8 @@ export async function applyDecision(
 ): Promise<void> {
 	row.decision = input.decision;
 	row.comment = input.comment;
-	row.decidedAt = new Date();
+	// Сброс визы в pending — ещё не решение: отметку времени убираем.
+	row.decidedAt = input.decision === 'pending' ? null : new Date();
 	await row.save({ transaction: tx });
 }
 
