@@ -10,11 +10,14 @@ import type { LayoutServerLoad } from './$types';
  */
 export const load: LayoutServerLoad = async () => {
 	let documents: DocumentSummary[] = [];
+	let countsError: string | null = null;
 
 	try {
 		documents = await listDocuments();
 	} catch (error) {
 		if (!isApiError(error)) throw error;
+		// Счётчики неизвестны; отличаем это от честного нуля в пустом реестре.
+		countsError = error.message;
 	}
 
 	const byStatus = Object.fromEntries(DOCUMENT_STATUSES.map((status) => [status, 0])) as Record<
@@ -29,6 +32,7 @@ export const load: LayoutServerLoad = async () => {
 			waiting: documents.filter((doc) => doc.waitingFor.length > 0).length,
 			byStatus
 		},
+		countsError,
 		apiUrl: env.PUBLIC_API_URL ?? ''
 	};
 };

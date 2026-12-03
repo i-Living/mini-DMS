@@ -36,6 +36,7 @@
 	const processActive = $derived(path.startsWith('/process'));
 
 	const counts = $derived(data.counts);
+	const countsUnknown = $derived(Boolean(data.countsError));
 	const onList = $derived(path === '/');
 	const activeStatus = $derived.by((): DocumentStatus | null => {
 		if (!onList) return null;
@@ -60,7 +61,9 @@
 	);
 	const statusRight = $derived(
 		path === '/'
-			? `${documents(counts.all)} · ${awaitingDecision(counts.waiting)}`
+			? countsUnknown
+				? 'счётчики недоступны'
+				: `${documents(counts.all)} · ${awaitingDecision(counts.waiting)}`
 			: path.startsWith('/documents')
 				? `x-actor: ${ACTOR}`
 				: `активно: ${(pageData.activeIds ?? []).join(', ') || '—'}`
@@ -114,7 +117,7 @@
 					>Документы</span
 				>
 				<span class="font-mono text-[10.5px] {docsActive ? 'text-muted' : 'text-dim'}"
-					>{counts.all}</span
+					>{countsUnknown ? '—' : counts.all}</span
 				>
 			</a>
 
@@ -149,7 +152,7 @@
 			>
 				<span class="dot tone-draft"></span>
 				<span class="flex-1 max-lg:flex-none">все</span>
-				<span class="font-mono text-[10.5px] text-dim">{counts.all}</span>
+				<span class="font-mono text-[10.5px] text-dim">{countsUnknown ? '—' : counts.all}</span>
 			</a>
 
 			{#each DOCUMENT_STATUSES as status (status)}
@@ -163,7 +166,9 @@
 				>
 					<span class="dot tone-{status}"></span>
 					<span class="flex-1 max-lg:flex-none">{STATUS_TITLES[status]}</span>
-					<span class="font-mono text-[10.5px] text-dim">{counts.byStatus[status]}</span>
+					<span class="font-mono text-[10.5px] text-dim"
+						>{countsUnknown ? '—' : counts.byStatus[status]}</span
+					>
 				</a>
 			{/each}
 

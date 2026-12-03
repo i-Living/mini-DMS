@@ -12,10 +12,12 @@
 	let titleInput: HTMLInputElement;
 
 	const shown = $derived(data.documents.length);
+	const countsUnknown = $derived(Boolean(data.countsError));
+	const waiting = $derived(countsUnknown ? '—' : awaitingDecision(data.waiting));
 	const waitingLabel = $derived(
 		data.status === null
-			? `${records(data.counts.all)} · ${awaitingDecision(data.waiting)}`
-			: `${records(shown)} · ${awaitingDecision(data.waiting)}`
+			? `${countsUnknown ? '—' : records(data.counts.all)} · ${waiting}`
+			: `${records(shown)} · ${waiting}`
 	);
 </script>
 
@@ -149,7 +151,7 @@
 		<div
 			class="flex items-center justify-between gap-4 px-5 py-2.5 font-mono text-[10px] text-dim"
 		>
-			<span>показано {shown} из {data.counts.all}</span>
+			<span>показано {shown} из {countsUnknown ? '—' : data.counts.all}</span>
 			<span>{data.status ? `фильтр: ${STATUS_TITLES[data.status]}` : 'фильтр: все'}</span>
 		</div>
 	</div>

@@ -38,9 +38,9 @@
 
 		(async () => {
 			try {
-				const { default: BpmnViewer } = await import('bpmn-js/lib/Viewer');
+				const { default: NavigatedViewer } = await import('bpmn-js/lib/NavigatedViewer');
 				if (cancelled) return;
-				const instance = new BpmnViewer({ container }) as BpmnViewerInstance;
+				const instance = new NavigatedViewer({ container }) as BpmnViewerInstance;
 				await instance.importXML(xml);
 				const canvas = instance.get('canvas') as BpmnCanvas;
 				canvas.zoom('fit-viewport');
@@ -114,14 +114,14 @@
 	>
 		<div
 			bind:this={container}
-			class="min-h-[380px] flex-1"
+			class="min-h-0 flex-1"
 			role="img"
 			aria-label="Схема процесса согласования"
 			data-testid="bpmn"
 		></div>
 
 		<div
-			class="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface2 px-3.5 py-2.5"
+			class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-line bg-surface2 px-3.5 py-2.5"
 		>
 			<div class="flex flex-wrap items-center gap-[18px] text-[10px] text-muted">
 				<span class="flex items-center gap-1.5">

@@ -11,18 +11,19 @@ function parseStatus(value: string | null): DocumentStatus | undefined {
 export const load: PageServerLoad = async ({ url, parent }) => {
 	const status = parseStatus(url.searchParams.get('status')) ?? null;
 	// Счётчики рейла общие для всех экранов и приходят из каркаса.
-	const { counts } = await parent();
+	const { counts, countsError } = await parent();
 
 	try {
 		// Список грузим в загрузчике страницы, а не берём из каркаса: при смене фильтра
 		// он перечитывается всегда, даже если предыдущая загрузка упала на недоступном API.
 		const documents = await listDocuments(status ?? undefined);
-		return { documents, counts, waiting: counts.waiting, status, loadError: null };
+		return { documents, counts, countsError, waiting: counts.waiting, status, loadError: null };
 	} catch (error) {
 		if (!isApiError(error)) throw error;
 		return {
 			documents: [],
 			counts,
+			countsError,
 			waiting: counts.waiting,
 			status,
 			loadError: error.message
