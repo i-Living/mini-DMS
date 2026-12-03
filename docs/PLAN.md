@@ -217,6 +217,13 @@ sibedge-lab/
 Действия: `document.created`, `version.added`, `document.submitted`, `approval.approved`,
 `approval.rejected`, `document.approved`, `document.rejected`, `document.signed`.
 
+### idempotency_keys
+
+`key text pk` (сырое значение заголовка `Idempotency-Key`), `body_hash text` (sha256 канонического
+JSON тела), `response jsonb` (сохранённый ответ 201), `created_at timestamptz`, индекс по `created_at`.
+Строка живёт сутки: ключи старше 24 часов удаляются при вставке нового ключа (запросы без заголовка
+чистку не запускают), отдельного крона нет.
+
 ### Инварианты
 
 1. `documents.current_version` всегда указывает на существующую строку в `document_versions`.
@@ -227,6 +234,8 @@ sibedge-lab/
 3. `comment` непустой, если `decision = rejected`.
 4. `audit_log` пополняется только в транзакции изменения; правок и удалений в нём нет.
 5. Регистрационный номер уникален и монотонен в рамках года: `СЭД-<год>-<6 цифр>`.
+6. Повтор `POST /api/documents` с тем же `Idempotency-Key` и тем же телом не создаёт документ и
+   запись аудита: возвращается сохранённый ответ.
 
 ---
 
@@ -247,6 +256,10 @@ sibedge-lab/
 | GET | `/health` | — | `{ok:true}` |
 | GET | `/docs`, `/docs/json` | — | Swagger UI и OpenAPI |
 
+`POST /api/documents` принимает необязательный заголовок `Idempotency-Key` (1..128 символов). Повтор
+с тем же ключом и тем же телом возвращает сохранённый ответ 201 с заголовком
+`Idempotent-Replayed: true`, не создавая новый документ; с другим телом — `409 IDEMPOTENCY_KEY_REUSED`.
+
 Пример ошибки:
 
 ```json
@@ -254,7 +267,7 @@ sibedge-lab/
 ```
 
 Коды: `VALIDATION_ERROR` (400), `COMMENT_REQUIRED` (400), `NOT_FOUND` (404),
-`INVALID_TRANSITION` (409), `INTERNAL_ERROR` (500).
+`INVALID_TRANSITION` (409), `IDEMPOTENCY_KEY_REUSED` (409), `INTERNAL_ERROR` (500).
 
 ---
 
@@ -291,7 +304,7 @@ sibedge-lab/
 | 3. Веб: список и создание | 45 мин | SvelteKit-каркас, Tailwind, типизированный клиент, список + фильтр + создание | `npm run dev` → документ создаётся и виден в списке | [04-web-list.md](guide/04-web-list.md) |
 | 4. Веб: карточка | 60 мин | карточка, согласования, решения, ошибки над формой, лента, версии | цикл проходится мышью, 409 показывается текстом | [05-web-card.md](guide/05-web-card.md) |
 | 5. BPMN | 30 мин | `docs/process.bpmn`, страница `/process`, подсветка шага | шаг подсвечен для `on_approval` — две задачи согласований | [06-bpmn.md](guide/06-bpmn.md) |
-| 6. Приёмка | 45 мин | 7 Playwright-тестов, `acceptance.ts`, протокол, README | `npm run test:e2e` → 7 passed; `npm run acceptance` → протокол | [07-acceptance.md](guide/07-acceptance.md) |
+| 6. Приёмка | 45 мин | 7 Playwright-тестов, 8 сценариев в `acceptance.ts`, протокол, README | `npm run test:e2e` → 7 passed; `npm run acceptance` → протокол | [07-acceptance.md](guide/07-acceptance.md) |
 
 Итого ≈5,5–6 часов чистого времени. Если отстаём — режем в порядке: подсветка BPMN (оставить статичную
 схему) → форма новой версии в UI (через curl) → фильтр по статусу → Playwright (оставить только
@@ -301,8 +314,9 @@ sibedge-lab/
 
 ## 10. Приёмка
 
-Семь сценариев (`AGENTS.md` §«Приёмка»), каждый проверяется дважды: браузером (Playwright) и через API
-(`acceptance.ts`).
+Восемь сценариев (`AGENTS.md` §«Приёмка»). Семь проверяются дважды — браузером (Playwright) и через
+API (`acceptance.ts`); восьмой, идемпотентность создания, — через API: он требует заголовка, которого
+в интерфейсе нет.
 
 1. Создание → «черновик», номер формата `СЭД-2026-000001`.
 2. Новая версия → `currentVersion = 2`, в ленте `version.added`.
@@ -311,6 +325,8 @@ sibedge-lab/
 5. Оба согласования → «согласован».
 6. Подпись → «подписан»; повторная подпись и правка → 409 с внятным текстом.
 7. Отклонение с комментарием → «отклонён»; повторная отправка → «на согласовании» с чистыми согласованиями.
+8. Два `POST` с одним `Idempotency-Key` → один документ, одинаковый `regNumber`, одна запись
+   `document.created`; другое тело с тем же ключом → `409 IDEMPOTENCY_KEY_REUSED`.
 
 Протокол `docs/acceptance-protocol.md`: таблица «сценарий → шаги → ожидание → результат → дата прогона».
 
@@ -347,6 +363,14 @@ sibedge-lab/
 6. **Границы модулей** — правило ESLint `import/no-restricted-paths` (`eslint.config.js`,
    `npm run lint`) и `scripts/check-boundaries.mjs` (`npm run check:boundaries`). Линтер даёт ошибку
    в редакторе, скрипт проверяет то же без установки зависимостей.
+7. **Идемпотентность `POST /api/documents`** — необязательный заголовок `Idempotency-Key` (1..128):
+   тело хешируется sha256 по рекурсивно каноническому JSON, ключ и ответ 201 лежат в
+   `idempotency_keys` и пишутся в той же транзакции, что документ, версия и аудит. Ключ
+   резервируется первым, до выдачи рег-номера: проигравший в гонке падает на primary key, не
+   потратив номер, после отката читает сохранённый ответ. Повтор помечается заголовком
+   `Idempotent-Replayed: true`, другое тело с тем же ключом даёт `409 IDEMPOTENCY_KEY_REUSED`, а не
+   тихую перезапись. Ключи старше суток удаляются при вставке нового ключа (запросы без заголовка
+   чистку не запускают): отдельного крона в проекте нет.
 
 ---
 
