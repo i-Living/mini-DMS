@@ -82,7 +82,7 @@
 			<bpmn:incoming>flow_draft_economist</bpmn:incoming>
 			<bpmn:outgoing>flow_economist_gateway</bpmn:outgoing>
 		</bpmn:userTask>
-		<bpmn:exclusiveGateway id="gateway_all_approved" name="Все согласования?" default="flow_gateway_rejected">
+		<bpmn:exclusiveGateway id="gateway_all_approved" name="Все согласования?">
 			<bpmn:incoming>flow_lawyer_gateway</bpmn:incoming>
 			<bpmn:incoming>flow_economist_gateway</bpmn:incoming>
 			<bpmn:outgoing>flow_gateway_sign</bpmn:outgoing>
@@ -187,8 +187,9 @@
 - **`<bpmn:incoming>`/`<bpmn:outgoing>`** у задач — связи «кто с кем», без них схема невалидна.
 - **`BPMNShape`/`BPMNEdge`** — координаты и точки линий (BPMN DI). Их можно получить из bpmn.io
   Modeler: нарисовать мышью и сохранить. Руками тоже можно, но проще нарисовать.
-- **`default="flow_gateway_rejected"`** у шлюза — ветка по умолчанию. В рантайме это ни на что не
-  влияет, но отражает правило «не все согласования согласованы → отклонён».
+- **Ветки по умолчанию у шлюза нет.** `default` не ставим: обе ветки равноправны, отклонение —
+  явное решение по правилу «не все согласования согласованы», а не «всё остальное». Без атрибута
+  bpmn-js не рисует засечку у начала стрелки «Отклонён» — она читается как шум.
 
 Файл в репозитории один: `docs/process.bpmn`. Страница импортирует его как строку
 (`import xml from '../../../../docs/process.bpmn?raw'`), поэтому копия в `web/static/` не нужна:
