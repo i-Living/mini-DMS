@@ -1,5 +1,13 @@
 import type { DocumentStatus } from './types';
 
+export const DOCUMENT_STATUSES: DocumentStatus[] = [
+	'draft',
+	'on_approval',
+	'approved',
+	'rejected',
+	'signed'
+];
+
 export const STATUS_TITLES: Record<DocumentStatus, string> = {
 	draft: 'черновик',
 	on_approval: 'на согласовании',

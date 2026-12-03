@@ -1,12 +1,11 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { ApiError, createDocument, listDocuments } from '$lib/api';
+import { createDocument, isApiError, listDocuments } from '$lib/api';
+import { DOCUMENT_STATUSES } from '$lib/statuses';
 import type { DocumentStatus } from '$lib/types';
 import type { Actions, PageServerLoad } from './$types';
 
-const STATUSES: DocumentStatus[] = ['draft', 'on_approval', 'approved', 'rejected', 'signed'];
-
 function parseStatus(value: string | null): DocumentStatus | undefined {
-	return STATUSES.find((status) => status === value);
+	return DOCUMENT_STATUSES.find((status) => status === value);
 }
 
 export const load: PageServerLoad = async ({ url }) => {
@@ -23,7 +22,7 @@ export const actions: Actions = {
 			const created = await createDocument(title);
 			redirect(303, `/documents/${created.id}`);
 		} catch (error) {
-			if (error instanceof ApiError) return fail(error.status, { error: error.message, title });
+			if (isApiError(error)) return fail(error.status, { error: error.message, title });
 			throw error;
 		}
 	}

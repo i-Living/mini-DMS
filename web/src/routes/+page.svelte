@@ -1,10 +1,8 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { ROLE_TITLES, STATUS_TITLES } from '$lib/statuses';
-	import type { DocumentStatus } from '$lib/types';
+	import { DOCUMENT_STATUSES, ROLE_TITLES, STATUS_TITLES } from '$lib/statuses';
 
 	let { data, form } = $props();
-	const statuses: DocumentStatus[] = ['draft', 'on_approval', 'approved', 'rejected', 'signed'];
 	let title = $state(untrack(() => form?.title ?? ''));
 </script>
 
@@ -26,7 +24,7 @@
 
 	<nav class="mt-4 flex gap-3 text-sm">
 		<a href="/" class:font-bold={!data.status}>все</a>
-		{#each statuses as status}
+		{#each DOCUMENT_STATUSES as status}
 			<a href="/?status={status}" class:font-bold={data.status === status}>{STATUS_TITLES[status]}</a>
 		{/each}
 	</nav>
@@ -34,7 +32,11 @@
 	<table class="mt-4 w-full border-collapse text-sm">
 		<thead>
 			<tr class="border-b text-left">
-				<th class="py-2">Номер</th><th>Название</th><th>Версия</th><th>Статус</th><th>Ждёт</th>
+				<th scope="col" class="py-2">Номер</th>
+				<th scope="col">Название</th>
+				<th scope="col">Версия</th>
+				<th scope="col">Статус</th>
+				<th scope="col">Ждёт</th>
 			</tr>
 		</thead>
 		<tbody>
@@ -46,6 +48,8 @@
 					<td data-testid="status">{STATUS_TITLES[doc.status]}</td>
 					<td>{doc.waitingFor.map((role) => ROLE_TITLES[role]).join(', ') || '—'}</td>
 				</tr>
+			{:else}
+				<tr><td class="py-2 text-gray-500" colspan="5">Документов нет</td></tr>
 			{/each}
 		</tbody>
 	</table>

@@ -1,14 +1,17 @@
 import { env } from '$env/dynamic/public';
-import type { DocumentCard, DocumentStatus, DocumentSummary } from './types';
+import type { CreatedDocument, DocumentCard, DocumentStatus, DocumentSummary } from './types';
 
-export class ApiError extends Error {
-	constructor(
-		public readonly status: number,
-		public readonly code: string,
-		message: string
-	) {
-		super(message);
-	}
+export type ApiError = Error & { readonly status: number; readonly code: string };
+
+/** Ошибка API — обычный Error с полями ответа: классы в своём коде не используем. */
+function apiError(status: number, code: string, message: string): ApiError {
+	const error = Object.assign(new Error(message), { status, code });
+	error.name = 'ApiError';
+	return error;
+}
+
+export function isApiError(error: unknown): error is ApiError {
+	return error instanceof Error && error.name === 'ApiError';
 }
 
 function baseUrl(): string {
@@ -28,10 +31,11 @@ async function request<T>(path: string, init?: RequestInit & { actor?: string })
 		const payload = (await response.json().catch(() => null)) as
 			| { code?: string; message?: string }
 			| null;
-		throw new ApiError(response.status, payload?.code ?? 'UNKNOWN', payload?.message ?? 'Ошибка API');
+		throw apiError(response.status, payload?.code ?? 'UNKNOWN', payload?.message ?? 'Ошибка API');
 	}
 	return (await response.json()) as T;
 }
+
 export function listDocuments(status?: DocumentStatus): Promise<DocumentSummary[]> {
 	const query = status ? `?status=${status}` : '';
 	return request<DocumentSummary[]>(`/api/documents${query}`);
@@ -41,8 +45,8 @@ export function getDocument(id: string): Promise<DocumentCard> {
 	return request<DocumentCard>(`/api/documents/${id}`);
 }
 
-export function createDocument(title: string): Promise<{ id: string; regNumber: string; status: string }> {
-	return request('/api/documents', {
+export function createDocument(title: string): Promise<CreatedDocument> {
+	return request<CreatedDocument>('/api/documents', {
 		method: 'POST',
 		body: JSON.stringify({ title }),
 		actor: 'user:demo'

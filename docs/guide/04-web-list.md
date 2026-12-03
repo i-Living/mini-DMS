@@ -240,6 +240,9 @@ export type DocumentSummary =
 
 export type DocumentCard =
 	paths['/api/documents/{id}']['get']['responses'][200]['content']['application/json'];
+
+export type CreatedDocument =
+	paths['/api/documents']['post']['responses'][201]['content']['application/json'];
 ```
 
 Как это читается: «возьми путь `/api/documents`, метод `get`, ответ `200`, тело `application/json`,
@@ -249,22 +252,32 @@ export type DocumentCard =
 `DocumentStatus` объявлен руками, потому что это доменный тип, а не часть конкретного ответа; он
 должен совпадать со значениями enum в БД.
 
+`CreatedDocument` берётся из ответа `201` — руками такой тип не пишем, иначе `id` и `regNumber` разъедутся
+с API при первом же изменении схемы.
+
 ### 4.4 `web/src/lib/api.ts`
 
 Тонкая обёртка над `fetch`: база из env, заголовок актора, разбор ошибок в исключение.
 
+Ошибка API — не класс, а обычный `Error` с полями `status` и `code`: в проекте функциональный
+TypeScript, классы допустимы только у моделей Sequelize. Проверка в вызывающем коде идёт по `name`,
+для этого есть гард `isApiError`.
+
 ```ts
 import { env } from '$env/dynamic/public';
-import type { DocumentCard, DocumentStatus, DocumentSummary } from './types';
+import type { CreatedDocument, DocumentCard, DocumentStatus, DocumentSummary } from './types';
 
-export class ApiError extends Error {
-	constructor(
-		public readonly status: number,
-		public readonly code: string,
-		message: string
-	) {
-		super(message);
-	}
+export type ApiError = Error & { readonly status: number; readonly code: string };
+
+/** Ошибка API — обычный Error с полями ответа: классы в своём коде не используем. */
+function apiError(status: number, code: string, message: string): ApiError {
+	const error = Object.assign(new Error(message), { status, code });
+	error.name = 'ApiError';
+	return error;
+}
+
+export function isApiError(error: unknown): error is ApiError {
+	return error instanceof Error && error.name === 'ApiError';
 }
 
 function baseUrl(): string {
@@ -284,10 +297,11 @@ async function request<T>(path: string, init?: RequestInit & { actor?: string })
 		const payload = (await response.json().catch(() => null)) as
 			| { code?: string; message?: string }
 			| null;
-		throw new ApiError(response.status, payload?.code ?? 'UNKNOWN', payload?.message ?? 'Ошибка API');
+		throw apiError(response.status, payload?.code ?? 'UNKNOWN', payload?.message ?? 'Ошибка API');
 	}
 	return (await response.json()) as T;
 }
+
 ```
 
 Почему `$env/dynamic/public`, а не `$env/dynamic/private`: SvelteKit не отдаёт переменные с префиксом
@@ -305,8 +319,8 @@ export function getDocument(id: string): Promise<DocumentCard> {
 	return request<DocumentCard>(`/api/documents/${id}`);
 }
 
-export function createDocument(title: string): Promise<{ id: string; regNumber: string; status: string }> {
-	return request('/api/documents', {
+export function createDocument(title: string): Promise<CreatedDocument> {
+	return request<CreatedDocument>('/api/documents', {
 		method: 'POST',
 		body: JSON.stringify({ title }),
 		actor: 'user:demo'
@@ -320,6 +334,14 @@ export function createDocument(title: string): Promise<{ id: string; regNumber: 
 
 ```ts
 import type { DocumentStatus } from './types';
+
+export const DOCUMENT_STATUSES: DocumentStatus[] = [
+	'draft',
+	'on_approval',
+	'approved',
+	'rejected',
+	'signed'
+];
 
 export const STATUS_TITLES: Record<DocumentStatus, string> = {
 	draft: 'черновик',
@@ -338,6 +360,9 @@ export const ROLE_TITLES: Record<'lawyer' | 'economist', string> = {
 `Record<DocumentStatus, string>` — не украшение: если в тип добавят статус, а подпись забудут,
 TypeScript укажет на ошибку. Магические строки в разметке не нужны.
 
+`DOCUMENT_STATUSES` — тот же список для вывода фильтров и для проверки query-параметра: сервер и
+страница берут его из одного места, а не держат по копии.
+
 ---
 
 ## 5. Страница списка
@@ -346,14 +371,13 @@ TypeScript укажет на ошибку. Магические строки в 
 
 ```ts
 import { fail, redirect } from '@sveltejs/kit';
-import { ApiError, createDocument, listDocuments } from '$lib/api';
+import { createDocument, isApiError, listDocuments } from '$lib/api';
+import { DOCUMENT_STATUSES } from '$lib/statuses';
 import type { DocumentStatus } from '$lib/types';
 import type { Actions, PageServerLoad } from './$types';
 
-const STATUSES: DocumentStatus[] = ['draft', 'on_approval', 'approved', 'rejected', 'signed'];
-
 function parseStatus(value: string | null): DocumentStatus | undefined {
-	return STATUSES.find((status) => status === value);
+	return DOCUMENT_STATUSES.find((status) => status === value);
 }
 
 export const load: PageServerLoad = async ({ url }) => {
@@ -370,7 +394,7 @@ export const actions: Actions = {
 			const created = await createDocument(title);
 			redirect(303, `/documents/${created.id}`);
 		} catch (error) {
-			if (error instanceof ApiError) return fail(error.status, { error: error.message, title });
+			if (isApiError(error)) return fail(error.status, { error: error.message, title });
 			throw error;
 		}
 	}
@@ -385,7 +409,8 @@ export const actions: Actions = {
 - `redirect(303, …)` — «после POST перейди на GET»;
 - `fail(status, data)` возвращает данные, которые в компоненте окажутся в `form`;
 - ошибка API превращается в `fail` с тем же статусом и текстом — так пользователь видит «Документ
-  подписан и не может быть изменён», а не «500».
+  подписан и не может быть изменён», а не «500»; `isApiError` отличает её от остальных ошибок, чтобы
+  настоящий сбой не превратился в «400».
 
 Обратите внимание: `redirect` и `fail` — это **не** исключения для try/catch. `redirect` внутри
 `try` поймать нельзя случайно? Можно — поэтому в SvelteKit `redirect` бросает специальный объект, а
@@ -396,11 +421,9 @@ export const actions: Actions = {
 ```svelte
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { ROLE_TITLES, STATUS_TITLES } from '$lib/statuses';
-	import type { DocumentStatus } from '$lib/types';
+	import { DOCUMENT_STATUSES, ROLE_TITLES, STATUS_TITLES } from '$lib/statuses';
 
 	let { data, form } = $props();
-	const statuses: DocumentStatus[] = ['draft', 'on_approval', 'approved', 'rejected', 'signed'];
 	let title = $state(untrack(() => form?.title ?? ''));
 </script>
 
@@ -422,7 +445,7 @@ export const actions: Actions = {
 
 	<nav class="mt-4 flex gap-3 text-sm">
 		<a href="/" class:font-bold={!data.status}>все</a>
-		{#each statuses as status}
+		{#each DOCUMENT_STATUSES as status}
 			<a href="/?status={status}" class:font-bold={data.status === status}>{STATUS_TITLES[status]}</a>
 		{/each}
 	</nav>
@@ -430,7 +453,11 @@ export const actions: Actions = {
 	<table class="mt-4 w-full border-collapse text-sm">
 		<thead>
 			<tr class="border-b text-left">
-				<th class="py-2">Номер</th><th>Название</th><th>Версия</th><th>Статус</th><th>Ждёт</th>
+				<th scope="col" class="py-2">Номер</th>
+				<th scope="col">Название</th>
+				<th scope="col">Версия</th>
+				<th scope="col">Статус</th>
+				<th scope="col">Ждёт</th>
 			</tr>
 		</thead>
 		<tbody>
@@ -442,6 +469,8 @@ export const actions: Actions = {
 					<td data-testid="status">{STATUS_TITLES[doc.status]}</td>
 					<td>{doc.waitingFor.map((role) => ROLE_TITLES[role]).join(', ') || '—'}</td>
 				</tr>
+			{:else}
+				<tr><td class="py-2 text-gray-500" colspan="5">Документов нет</td></tr>
 			{/each}
 		</tbody>
 	</table>
@@ -455,7 +484,9 @@ export const actions: Actions = {
 - **`class:font-bold={…}`** — условный класс, не нужен `class={cond ? '…' : ''}`;
 - **`data-testid`** — стабильные селекторы для Playwright: вёрстка может меняться, тесты нет;
 - **`untrack(() => form?.title ?? '')`** — берём начальное значение один раз и не подписываемся на
-  изменения `form`.
+  изменения `form`;
+- **`{:else}` у `{#each}`** — пустое состояние: при нуле документов в таблице появляется строка
+  «Документов нет», а не голая шапка.
 
 ---
 
