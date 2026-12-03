@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { DECISION_TITLES, ROLE_TITLES, STATUS_TITLES } from '$lib/statuses';
+	import { APPROVAL_ROLES, DECISION_TITLES, ROLE_TITLES, STATUS_TITLES } from '$lib/statuses';
+	import type { ApprovalRole } from '$lib/types';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -8,6 +9,12 @@
 	const doc = $derived(data.document);
 	const current = $derived(doc.versions.find((version) => version.version === doc.currentVersion));
 	const canEdit = $derived(doc.status === 'draft' || doc.status === 'rejected');
+
+	// Ввод держим в состоянии: после неудачного решения текст не пропадает.
+	let comments = $state(
+		Object.fromEntries(APPROVAL_ROLES.map((role) => [role, ''])) as Record<ApprovalRole, string>
+	);
+	let newBody = $state('');
 </script>
 
 <svelte:head><title>{doc.regNumber}</title></svelte:head>
@@ -60,6 +67,7 @@
 							<input type="hidden" name="role" value={approval.role} />
 							<textarea
 								name="comment"
+								bind:value={comments[approval.role]}
 								aria-label="Комментарий к решению"
 								placeholder="Комментарий (обязателен при отклонении)"
 								class="rounded border p-2 text-sm"
@@ -88,9 +96,18 @@
 	{#if canEdit}
 		<section class="mt-6">
 			<h2 class="text-lg font-semibold">Новая версия</h2>
-			<form method="POST" action="?/addVersion" use:enhance class="mt-2 flex flex-col gap-2">
+			<form
+				method="POST"
+				action="?/addVersion"
+				use:enhance={() => async ({ result, update }) => {
+					await update();
+					if (result.type !== 'failure' && result.type !== 'error') newBody = '';
+				}}
+				class="mt-2 flex flex-col gap-2"
+			>
 				<textarea
 					name="body"
+					bind:value={newBody}
 					aria-label="Текст новой версии"
 					class="rounded border p-2"
 					rows="4"

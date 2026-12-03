@@ -36,7 +36,7 @@
 ### 3.1 `web/src/routes/documents/[id]/+page.server.ts`
 
 ```ts
-import { error, fail } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import {
 	addVersion,
 	decide,
@@ -68,10 +68,11 @@ export const actions: Actions = {
 	submit: async ({ params }) => {
 		try {
 			await submitDocument(params.id);
-			return { ok: true };
 		} catch (err) {
 			return toFail(err);
 		}
+		// 303 после успеха: иначе F5 повторит тот же POST.
+		redirect(303, `/documents/${params.id}`);
 	},
 	decision: async ({ params, request }) => {
 		const data = await request.formData();
@@ -85,18 +86,18 @@ export const actions: Actions = {
 
 		try {
 			await decide(params.id, role, decision, comment === '' ? null : comment);
-			return { ok: true };
 		} catch (err) {
 			return toFail(err);
 		}
+		redirect(303, `/documents/${params.id}`);
 	},
 	sign: async ({ params }) => {
 		try {
 			await signDocument(params.id);
-			return { ok: true };
 		} catch (err) {
 			return toFail(err);
 		}
+		redirect(303, `/documents/${params.id}`);
 	},
 	addVersion: async ({ params, request }) => {
 		const data = await request.formData();
@@ -106,10 +107,10 @@ export const actions: Actions = {
 
 		try {
 			await addVersion(params.id, body);
-			return { ok: true };
 		} catch (err) {
 			return toFail(err);
 		}
+		redirect(303, `/documents/${params.id}`);
 	}
 };
 ```
@@ -128,8 +129,10 @@ export const actions: Actions = {
   не нужно.
 - **`comment` обрезается и превращается в `null`.** Пустая строка для API — не то же самое, что
   отсутствие комментария.
-- **`return { ok: true }`** — успешный результат действия. SvelteKit после него перезапустит `load`
-  (при `use:enhance` — без перезагрузки страницы).
+- **`redirect(303, …)` после успеха** — обязательный финал действия. С `{ ok: true }` браузер остаётся
+  на результате POST, и F5 повторяет отправку: документ уходит на согласование второй раз, а «Сохранить
+  версию» плодит ещё одну версию. `redirect` выбрасывает исключение, поэтому стоит **после** `try`:
+  иначе собственный `catch` его поймает.
 - **`fail(error.status, …)`** — статус сохраняется: 400 останется 400, 409 — 409. Это важно для
   тестов и для семантики.
 
@@ -208,7 +211,8 @@ export function signDocument(id: string): Promise<StatusResult> {
 ```svelte
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { DECISION_TITLES, ROLE_TITLES, STATUS_TITLES } from '$lib/statuses';
+	import { APPROVAL_ROLES, DECISION_TITLES, ROLE_TITLES, STATUS_TITLES } from '$lib/statuses';
+	import type { ApprovalRole } from '$lib/types';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -216,6 +220,12 @@ export function signDocument(id: string): Promise<StatusResult> {
 	const doc = $derived(data.document);
 	const current = $derived(doc.versions.find((version) => version.version === doc.currentVersion));
 	const canEdit = $derived(doc.status === 'draft' || doc.status === 'rejected');
+
+	// Ввод держим в состоянии: после неудачного решения текст не пропадает.
+	let comments = $state(
+		Object.fromEntries(APPROVAL_ROLES.map((role) => [role, ''])) as Record<ApprovalRole, string>
+	);
+	let newBody = $state('');
 </script>
 
 <svelte:head><title>{doc.regNumber}</title></svelte:head>
@@ -268,6 +278,7 @@ export function signDocument(id: string): Promise<StatusResult> {
 							<input type="hidden" name="role" value={approval.role} />
 							<textarea
 								name="comment"
+								bind:value={comments[approval.role]}
 								aria-label="Комментарий к решению"
 								placeholder="Комментарий (обязателен при отклонении)"
 								class="rounded border p-2 text-sm"
@@ -296,9 +307,18 @@ export function signDocument(id: string): Promise<StatusResult> {
 	{#if canEdit}
 		<section class="mt-6">
 			<h2 class="text-lg font-semibold">Новая версия</h2>
-			<form method="POST" action="?/addVersion" use:enhance class="mt-2 flex flex-col gap-2">
+			<form
+				method="POST"
+				action="?/addVersion"
+				use:enhance={() => async ({ result, update }) => {
+					await update();
+					if (result.type !== 'failure' && result.type !== 'error') newBody = '';
+				}}
+				class="mt-2 flex flex-col gap-2"
+			>
 				<textarea
 					name="body"
+					bind:value={newBody}
 					aria-label="Текст новой версии"
 					class="rounded border p-2"
 					rows="4"
@@ -329,8 +349,12 @@ export function signDocument(id: string): Promise<StatusResult> {
 </main>
 ```
 
-Если согласований ещё нет (черновик), вместо карточек показывается подсказка «Согласования появятся после отправки на
-согласование». У текстовых полей есть `aria-label`: placeholder подписью не считается, а скринридер
+Поля формы связаны через `bind:value`: введённый комментарий не пропадёт, если рядом успеет
+согласовать другая роль, а поле новой версии очищается после успешного сохранения — это делает
+callback у `use:enhance`. Без `bind:value` Svelte перерисует поле из `data`, и текст потеряется.
+
+Если согласований ещё нет (черновик), вместо карточек показывается подсказка «Согласований пока нет:
+отправьте документ, и здесь появятся решения ролей». У текстовых полей есть `aria-label`: placeholder подписью не считается, а скринридер
 читает именно его.
 
 Ссылки на схему процесса в шапке пока нет: маршрут `/process` появится в главе 06, там же вернём и
@@ -361,6 +385,9 @@ export function signDocument(id: string): Promise<StatusResult> {
 
 Важно: `enhance` **делает** `invalidateAll()` за вас. Ручной вызов нужен только в нестандартных
 сценариях (например, после `fetch` в обход form actions).
+
+Редирект `303` из действия `enhance` тоже обрабатывает: переходит на ту же страницу заново и подтягивает
+данные, поэтому адрес не меняется, а повторная отправка формы при обновлении страницы невозможна.
 
 ### 4.4 Почему `$derived`
 

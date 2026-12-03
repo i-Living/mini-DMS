@@ -1,4 +1,4 @@
-import { error, fail } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import {
 	addVersion,
 	decide,
@@ -30,10 +30,11 @@ export const actions: Actions = {
 	submit: async ({ params }) => {
 		try {
 			await submitDocument(params.id);
-			return { ok: true };
 		} catch (err) {
 			return toFail(err);
 		}
+		// 303 после успеха: иначе F5 повторит тот же POST.
+		redirect(303, `/documents/${params.id}`);
 	},
 	decision: async ({ params, request }) => {
 		const data = await request.formData();
@@ -47,18 +48,18 @@ export const actions: Actions = {
 
 		try {
 			await decide(params.id, role, decision, comment === '' ? null : comment);
-			return { ok: true };
 		} catch (err) {
 			return toFail(err);
 		}
+		redirect(303, `/documents/${params.id}`);
 	},
 	sign: async ({ params }) => {
 		try {
 			await signDocument(params.id);
-			return { ok: true };
 		} catch (err) {
 			return toFail(err);
 		}
+		redirect(303, `/documents/${params.id}`);
 	},
 	addVersion: async ({ params, request }) => {
 		const data = await request.formData();
@@ -68,9 +69,9 @@ export const actions: Actions = {
 
 		try {
 			await addVersion(params.id, body);
-			return { ok: true };
 		} catch (err) {
 			return toFail(err);
 		}
+		redirect(303, `/documents/${params.id}`);
 	}
 };
