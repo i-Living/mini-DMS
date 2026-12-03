@@ -45,8 +45,8 @@ export async function list(status?: Document['status']): Promise<DocumentView[]>
 		byDoc.set(row.documentId, entries);
 	}
 	return docs.map((doc) => {
-		// Виза ждёт решения только пока документ на согласовании: у отклонённого
-		// вторая виза остаётся pending, но ждать уже нечего.
+		// Согласование ждёт решения только пока документ в статусе on_approval: у отклонённого
+		// второе согласование остаётся pending, но ждать уже нечего.
 		const waitingFor =
 			doc.status === 'on_approval'
 				? (byDoc.get(doc.id) ?? [])

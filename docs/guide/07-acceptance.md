@@ -89,7 +89,7 @@ npx playwright install chromium
 ```
 
 Скачивается один раз (~150 МБ). Версия `@playwright/test` прибита (`1.65.0`), потому что каждой
-версии соответствует своя ревизия браузера: если поставить «свежую» без скачивания, тест упадёт с
+версии соответствует своя ресогласованийия браузера: если поставить «свежую» без скачивания, тест упадёт с
 `Executable doesn't exist at …/chromium_headless_shell-XXXX`.
 
 ---
@@ -139,7 +139,7 @@ test('2. Новая версия увеличивает номер версии 
 	await expect(page.getByTestId('audit')).toContainText('version.added');
 });
 
-test('3. Отправка на согласование создаёт две визы', async ({ page }) => {
+test('3. Отправка на согласование создаёт два согласования', async ({ page }) => {
 	const title = uniqueTitle('Приказ');
 	await createDocument(page, title);
 	await page.getByTestId('submit').click();
@@ -151,7 +151,7 @@ test('3. Отправка на согласование создаёт две в
 	await expect(row).toContainText('юрист, экономист');
 });
 
-test('4. После одной визы статус не меняется, ждёт второго', async ({ page }) => {
+test('4. После одной согласования статус не меняется, ждёт второго', async ({ page }) => {
 	const title = uniqueTitle('Приказ');
 	await createDocument(page, title);
 	await page.getByTestId('submit').click();
@@ -165,7 +165,7 @@ test('4. После одной визы статус не меняется, жд
 	await expect(row).not.toContainText('юрист');
 });
 
-test('5. Две визы переводят документ в согласован', async ({ page }) => {
+test('5. Два согласования переводят документ в согласован', async ({ page }) => {
 	await createDocument(page, uniqueTitle('Приказ'));
 	await page.getByTestId('submit').click();
 	await approve(page, 'юрист');
@@ -211,7 +211,7 @@ test('7. Отклонение с комментарием и повторная 
   не «мигает».
 - **В сценарии 6 проверяется отсутствие кнопок** после подписи — так проверяется неизменяемость
   с точки зрения пользователя.
-- **В сценарии 7 проверяется сброс виз** после повторной отправки.
+- **В сценарии 7 проверяется сброс согласований** после повторной отправки.
 
 ### 4.2 Прогон
 
@@ -226,9 +226,9 @@ Running 7 tests using 1 worker
 
   ✓  1 [chromium] › api/test/e2e/approval.spec.ts:25:1 › 1. Создание документа даёт черновик и номер (812ms)
   ✓  2 [chromium] › api/test/e2e/approval.spec.ts:32:1 › 2. Новая версия увеличивает номер версии и попадает в ленту (666ms)
-  ✓  3 [chromium] › api/test/e2e/approval.spec.ts:41:1 › 3. Отправка на согласование создаёт две визы (790ms)
-  ✓  4 [chromium] › api/test/e2e/approval.spec.ts:52:1 › 4. После одной визы статус не меняется, ждёт второго (859ms)
-  ✓  5 [chromium] › api/test/e2e/approval.spec.ts:63:1 › 5. Две визы переводят документ в согласован (732ms)
+  ✓  3 [chromium] › api/test/e2e/approval.spec.ts:41:1 › 3. Отправка на согласование создаёт два согласования (790ms)
+  ✓  4 [chromium] › api/test/e2e/approval.spec.ts:52:1 › 4. После одной согласования статус не меняется, ждёт второго (859ms)
+  ✓  5 [chromium] › api/test/e2e/approval.spec.ts:63:1 › 5. Два согласования переводят документ в согласован (732ms)
   ✓  6 [chromium] › api/test/e2e/approval.spec.ts:71:1 › 6. Подпись делает документ неизменяемым (1.0s)
   ✓  7 [chromium] › api/test/e2e/approval.spec.ts:82:1 › 7. Отклонение с комментарием и повторная отправка (963ms)
 
@@ -314,12 +314,12 @@ results.push(await scenario(2, 'Новая версия', async (steps) => {
 results.push(await scenario(3, 'Отправка на согласование', async (steps) => {
 	const submitted = await call<{ status: string }>(`/api/documents/${workDoc}/submit`, { method: 'POST' });
 	const card = await call<Doc>(`/api/documents/${workDoc}`);
-	steps.push({ action: 'POST /api/documents/:id/submit', expectation: 'on_approval, две визы pending', actual: `${submitted.body.status}, виз: ${card.body.approvals.length}, pending: ${card.body.approvals.filter((a) => a.decision === 'pending').length}` });
+	steps.push({ action: 'POST /api/documents/:id/submit', expectation: 'on_approval, два согласования pending', actual: `${submitted.body.status}, согласований: ${card.body.approvals.length}, pending: ${card.body.approvals.filter((a) => a.decision === 'pending').length}` });
 	assert(submitted.body.status === 'on_approval', 'статус не on_approval');
-	assert(card.body.approvals.length === 2 && card.body.approvals.every((a) => a.decision === 'pending'), 'визы не созданы');
+	assert(card.body.approvals.length === 2 && card.body.approvals.every((a) => a.decision === 'pending'), 'согласования не созданы');
 }));
 
-results.push(await scenario(4, 'Одна виза из двух', async (steps) => {
+results.push(await scenario(4, 'Одна согласование из двух', async (steps) => {
 	await call(`/api/documents/${workDoc}/approvals/lawyer/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:lawyer' });
 	const card = await call<Doc>(`/api/documents/${workDoc}`);
 	const list = await call<{ id: string; waitingFor: string[] }[]>('/api/documents?status=on_approval');
@@ -329,7 +329,7 @@ results.push(await scenario(4, 'Одна виза из двух', async (steps) 
 	assert(row?.waitingFor.join(',') === 'economist', 'в списке не ждёт экономиста');
 }));
 
-results.push(await scenario(5, 'Обе визы', async (steps) => {
+results.push(await scenario(5, 'Оба согласования', async (steps) => {
 	const decided = await call<{ status: string }>(`/api/documents/${workDoc}/approvals/economist/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:economist' });
 	steps.push({ action: 'POST .../approvals/economist/decision approved', expectation: 'статус approved', actual: decided.body.status });
 	assert(decided.body.status === 'approved', 'статус не approved');
@@ -352,10 +352,10 @@ results.push(await scenario(7, 'Отклонение и повторная от�
 	const rejected = await call<Doc>(`/api/documents/${id}/approvals/lawyer/decision`, { method: 'POST', body: { decision: 'rejected', comment: 'Нужна доработка' }, actor: 'user:lawyer' });
 	const resubmitted = await call<{ status: string }>(`/api/documents/${id}/submit`, { method: 'POST' });
 	const card = await call<Doc>(`/api/documents/${id}`);
-	steps.push({ action: 'reject с комментарием → submit', expectation: 'rejected, затем on_approval с чистыми визами', actual: `${rejected.body.status} → ${resubmitted.body.status}, pending=${card.body.approvals.filter((a) => a.decision === 'pending').length}` });
+	steps.push({ action: 'reject с комментарием → submit', expectation: 'rejected, затем on_approval с чистыми согласованиями', actual: `${rejected.body.status} → ${resubmitted.body.status}, pending=${card.body.approvals.filter((a) => a.decision === 'pending').length}` });
 	assert(rejected.body.status === 'rejected', 'статус не rejected');
 	assert(resubmitted.body.status === 'on_approval', 'повторная отправка не сработала');
-	assert(card.body.approvals.every((a) => a.decision === 'pending' && a.comment === null), 'визы не пересозданы');
+	assert(card.body.approvals.every((a) => a.decision === 'pending' && a.comment === null), 'согласования не пересозданы');
 }));
 
 const passed = results.filter((item) => item.passed).length;
@@ -414,11 +414,11 @@ npm run acceptance             # из корня
 |---|---|---|---|---|
 | 1 | Создание документа | POST /api/documents (ожидали: 201, статус draft, номер СЭД-ГГГГ-NNNNNN; получили: 201 СЭД-2026-000001 draft) | 201, статус draft, номер СЭД-ГГГГ-NNNNNN | пройдено |
 | 2 | Новая версия | POST /api/documents/:id/versions (ожидали: version = 2, currentVersion = 2, в ленте version.added; получили: version=2, currentVersion=2) | version = 2, currentVersion = 2, в ленте version.added | пройдено |
-| 3 | Отправка на согласование | POST /api/documents/:id/submit (ожидали: on_approval, две визы pending; получили: on_approval, виз: 2, pending: 2) | on_approval, две визы pending | пройдено |
-| 4 | Одна виза из двух | POST .../approvals/lawyer/decision approved (ожидали: статус on_approval, ждёт экономиста; получили: on_approval, waitingFor=economist) | статус on_approval, ждёт экономиста | пройдено |
-| 5 | Обе визы | POST .../approvals/economist/decision approved (ожидали: статус approved; получили: approved) | статус approved | пройдено |
+| 3 | Отправка на согласование | POST /api/documents/:id/submit (ожидали: on_approval, два согласования pending; получили: on_approval, согласований: 2, pending: 2) | on_approval, два согласования pending | пройдено |
+| 4 | Одна согласование из двух | POST .../approvals/lawyer/decision approved (ожидали: статус on_approval, ждёт экономиста; получили: on_approval, waitingFor=economist) | статус on_approval, ждёт экономиста | пройдено |
+| 5 | Оба согласования | POST .../approvals/economist/decision approved (ожидали: статус approved; получили: approved) | статус approved | пройдено |
 | 6 | Подпись и запрет изменений | POST /sign дважды и POST /versions (ожидали: signed, затем 409 с текстом; получили: signed, 409, 409) | signed, затем 409 с текстом | пройдено |
-| 7 | Отклонение и повторная отправка | reject с комментарием → submit (ожидали: rejected, затем on_approval с чистыми визами; получили: rejected → on_approval, pending=2) | rejected, затем on_approval с чистыми визами | пройдено |
+| 7 | Отклонение и повторная отправка | reject с комментарием → submit (ожидали: rejected, затем on_approval с чистыми согласованиями; получили: rejected → on_approval, pending=2) | rejected, затем on_approval с чистыми согласованиями | пройдено |
 
 Итог: 7 из 7 сценариев пройдено.
 ```
@@ -495,7 +495,7 @@ npm run check:boundaries
 ````markdown
 # Мини-СЭД
 
-Справочник документов с согласованием: версии, две визы (юрист, экономист), журнал действий,
+Справочник документов с согласованием: версии, два согласования (юрист, экономист), журнал действий,
 BPMN-схема с подсветкой шага.
 
 ## Запуск

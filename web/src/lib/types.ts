@@ -10,3 +10,13 @@ export type DocumentCard =
 
 export type CreatedDocument =
 	paths['/api/documents']['post']['responses'][201]['content']['application/json'];
+
+export type Approval = DocumentCard['approvals'][number];
+export type ApprovalRole = Approval['role'];
+export type ApprovalDecision = Approval['decision'];
+
+export type StatusResult =
+	paths['/api/documents/{id}/submit']['post']['responses'][200]['content']['application/json'];
+
+export type VersionResult =
+	paths['/api/documents/{id}/versions']['post']['responses'][200]['content']['application/json'];

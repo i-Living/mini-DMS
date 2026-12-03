@@ -24,15 +24,15 @@
 
 Модель и исполнение — разные вещи:
 
-- **BPMN-модель** — карта процесса: как договорились с бизнесом, где визы, где шлюз, чем кончается.
+- **BPMN-модель** — карта процесса: как договорились с бизнесом, где согласования, где шлюз, чем кончается.
 - **Код** — исполнитель: конечный автомат из главы 03.
 
-Движок (Camunda) здесь избыточен: две визы и один шлюз. Но модель полезна — по ней проверяют
+Движок (Camunda) здесь избыточен: два согласования и один шлюз. Но модель полезна — по ней проверяют
 корректность и по ней же подсвечивают «где мы сейчас». Источник истины — данные в БД, схема лишь
 отражает их.
 
 На интервью это формулируется так: «Модель BPMN — контракт с бизнесом и способ показать шаг;
-исполняет переходы свой автомат, потому что движок ради двух виз — лишняя инфраструктура».
+исполняет переходы свой автомат, потому что движок ради двух согласований — лишняя инфраструктура».
 
 ---
 
@@ -44,14 +44,14 @@
 |---|---|
 | `start` | старт процесса |
 | `task_draft` | черновик и версии |
-| `task_lawyer` | виза юриста |
-| `task_economist` | виза экономиста |
-| `gateway_all_approved` | шлюз «все визы?» |
+| `task_lawyer` | согласование юриста |
+| `task_economist` | согласование экономиста |
+| `gateway_all_approved` | шлюз «все согласования?» |
 | `task_sign` | подпись |
 | `end_signed` | конец «подписан» |
 | `end_rejected` | конец «отклонён» |
 
-Параллельность двух виз выражена двумя исходящими потоками из `task_draft`; сходятся они в
+Параллельность двух согласований выражена двумя исходящими потоками из `task_draft`; сходятся они в
 эксклюзивном шлюзе.
 
 ---
@@ -74,15 +74,15 @@
 			<bpmn:outgoing>flow_draft_lawyer</bpmn:outgoing>
 			<bpmn:outgoing>flow_draft_economist</bpmn:outgoing>
 		</bpmn:userTask>
-		<bpmn:userTask id="task_lawyer" name="Виза юриста">
+		<bpmn:userTask id="task_lawyer" name="Согласование юриста">
 			<bpmn:incoming>flow_draft_lawyer</bpmn:incoming>
 			<bpmn:outgoing>flow_lawyer_gateway</bpmn:outgoing>
 		</bpmn:userTask>
-		<bpmn:userTask id="task_economist" name="Виза экономиста">
+		<bpmn:userTask id="task_economist" name="Согласование экономиста">
 			<bpmn:incoming>flow_draft_economist</bpmn:incoming>
 			<bpmn:outgoing>flow_economist_gateway</bpmn:outgoing>
 		</bpmn:userTask>
-		<bpmn:exclusiveGateway id="gateway_all_approved" name="Все визы?" default="flow_gateway_rejected">
+		<bpmn:exclusiveGateway id="gateway_all_approved" name="Все согласования?" default="flow_gateway_rejected">
 			<bpmn:incoming>flow_lawyer_gateway</bpmn:incoming>
 			<bpmn:incoming>flow_economist_gateway</bpmn:incoming>
 			<bpmn:outgoing>flow_gateway_sign</bpmn:outgoing>
@@ -189,7 +189,7 @@
 - **`BPMNShape`/`BPMNEdge`** — координаты и точки линий (BPMN DI). Их можно получить из bpmn.io
   Modeler: нарисовать мышью и сохранить. Руками тоже можно, но проще нарисовать.
 - **`default="flow_gateway_rejected"`** у шлюза — ветка по умолчанию. В рантайме это ни на что не
-  влияет, но отражает правило «не все визы согласованы → отклонён».
+  влияет, но отражает правило «не все согласования согласованы → отклонён».
 
 Файл лежит в двух местах: `docs/process.bpmn` (источник, его читают люди) и `web/static/process.bpmn`
 (копия, которую отдаёт веб). Копию нужно обновлять вместе с источником — иначе страница покажет
@@ -214,7 +214,7 @@ export const STATUS_TO_BPMN: Record<DocumentStatus, string[]> = {
 };
 ```
 
-Массив, а не одна строка: на согласовании подсвечиваются обе задачи виз.
+Массив, а не одна строка: на согласовании подсвечиваются обе задачи согласований.
 
 ### 5.2 `web/src/routes/process/+page.server.ts`
 
@@ -236,7 +236,17 @@ export const load: PageServerLoad = async ({ url }) => {
 
 Страница работает и без `documentId` — просто показывает схему без подсветки.
 
-Теперь верните пункт меню, убранный в главе 04 (до появления маршрута он вёл на 404):
+Теперь верните две ссылки, убранные до появления маршрута (в меню и в шапке карточки):
+
+```svelte
+<!-- web/src/routes/documents/[id]/+page.svelte -->
+<p class="mt-1 text-sm text-gray-600" data-testid="meta">
+	Статус: <strong data-testid="status">{STATUS_TITLES[doc.status]}</strong>, версия {doc.currentVersion}
+	· <a class="text-blue-700" href="/process?documentId={doc.id}">показать процесс</a>
+</p>
+```
+
+И пункт меню, убранный в главе 04:
 
 ```svelte
 <nav class="mx-auto flex max-w-5xl gap-4 p-3 text-sm">
@@ -355,7 +365,7 @@ export const load: PageServerLoad = async ({ url }) => {
 
 2. Откройте `http://localhost:5173/process` — схема без подсветки.
 3. Откройте карточку документа на согласовании → ссылка «показать процесс» → подсвечены обе задачи
-   виз (`task_lawyer`, `task_economist`).
+   согласований (`task_lawyer`, `task_economist`).
 4. Проверьте остальные статусы:
 
    | Статус | Должно подсветиться |

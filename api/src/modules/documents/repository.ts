@@ -36,7 +36,7 @@ export async function listDocuments(status?: DocumentStatus) {
 	});
 }
 
-/** Документ с версиями. Визами занимается модуль approvals — сюда их не тянем. */
+/** Документ с версиями. Согласованиями занимается модуль approvals — сюда их не тянем. */
 export async function loadCard(id: string) {
 	return Document.findByPk(id, {
 		include: [{ model: DocumentVersion, as: 'versions' }],

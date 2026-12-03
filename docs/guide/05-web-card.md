@@ -1,4 +1,4 @@
-# Глава 05. Карточка документа: действия, визы и лента
+# Глава 05. Карточка документа: действия, согласования и лента
 
 **Этап 4 плана, ~60 минут.**
 После этой главы весь цикл согласования проходится мышью, а ошибки API показываются текстом над
@@ -26,7 +26,7 @@
 Папка с квадратными скобками — динамический сегмент. Файл `documents/[id]/+page.server.ts` получает
 `params.id` и грузит документ.
 
-Страница называется «карточка»: в ней всё про один документ — текущая версия, визы, история, лента,
+Страница называется «карточка»: в ней всё про один документ — текущая версия, согласования, история, лента,
 кнопки по статусу.
 
 ---
@@ -36,61 +36,81 @@
 ### 3.1 `web/src/routes/documents/[id]/+page.server.ts`
 
 ```ts
-import { fail } from '@sveltejs/kit';
-import { ApiError, addVersion, decide, getDocument, signDocument, submitDocument } from '$lib/api';
+import { error, fail, redirect } from '@sveltejs/kit';
+import {
+	addVersion,
+	decide,
+	getDocument,
+	isApiError,
+	signDocument,
+	submitDocument
+} from '$lib/api';
+import { APPROVAL_ROLES } from '$lib/statuses';
+import type { ApprovalRole } from '$lib/types';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ params }) => {
-	return { document: await getDocument(params.id) };
+	try {
+		return { document: await getDocument(params.id) };
+	} catch (err) {
+		// Ошибка API — это ответ сервиса, а не сбой веба: показываем её статус и текст.
+		if (isApiError(err)) error(err.status, err.message);
+		throw err;
+	}
 };
 
-function toFail(error: unknown) {
-	if (error instanceof ApiError) return fail(error.status, { error: error.message });
-	throw error;
+function toFail(err: unknown) {
+	if (isApiError(err)) return fail(err.status, { error: err.message });
+	throw err;
 }
 
 export const actions: Actions = {
 	submit: async ({ params }) => {
 		try {
 			await submitDocument(params.id);
-			return { ok: true };
-		} catch (error) {
-			return toFail(error);
+		} catch (err) {
+			return toFail(err);
 		}
+		// 303 после успеха: иначе F5 повторит тот же POST.
+		redirect(303, `/documents/${params.id}`);
 	},
 	decision: async ({ params, request }) => {
 		const data = await request.formData();
-		const role = String(data.get('role') ?? '');
+		const role = String(data.get('role') ?? '') as ApprovalRole;
 		const decision = String(data.get('decision') ?? '');
 		const comment = String(data.get('comment') ?? '').trim();
-		if ((role !== 'lawyer' && role !== 'economist') || (decision !== 'approved' && decision !== 'rejected')) {
+
+		if (!APPROVAL_ROLES.includes(role) || (decision !== 'approved' && decision !== 'rejected')) {
 			return fail(400, { error: 'Некорректные данные решения' });
 		}
+
 		try {
 			await decide(params.id, role, decision, comment === '' ? null : comment);
-			return { ok: true };
-		} catch (error) {
-			return toFail(error);
+		} catch (err) {
+			return toFail(err);
 		}
+		redirect(303, `/documents/${params.id}`);
 	},
 	sign: async ({ params }) => {
 		try {
 			await signDocument(params.id);
-			return { ok: true };
-		} catch (error) {
-			return toFail(error);
+		} catch (err) {
+			return toFail(err);
 		}
+		redirect(303, `/documents/${params.id}`);
 	},
 	addVersion: async ({ params, request }) => {
 		const data = await request.formData();
 		const body = String(data.get('body') ?? '');
+
 		if (body.trim() === '') return fail(400, { error: 'Текст версии не может быть пустым' });
+
 		try {
 			await addVersion(params.id, body);
-			return { ok: true };
-		} catch (error) {
-			return toFail(error);
+		} catch (err) {
+			return toFail(err);
 		}
+		redirect(303, `/documents/${params.id}`);
 	}
 };
 ```
@@ -98,20 +118,61 @@ export const actions: Actions = {
 Разбор:
 
 - **`toFail`** — одна точка превращения `ApiError` в `fail`. Иначе в каждом действии повторяется
-  одинаковый `catch`.
+  одинаковый `catch`. Проверка идёт через `isApiError`, а не `instanceof ApiError`: ошибка API — не
+  класс, это обычный `Error` с полями (глава 04).
+- **`load` превращает ошибку API в страницу ошибки.** Открыли ссылку на удалённый документ — получите
+  `404` и текст API; погас API — `503` «Не удалось связаться с API». Настоящие сбои веба (нет
+  `PUBLIC_API_URL`) по-прежнему дают `500`.
 - **`role` и `decision` перепроверяются на сервере.** Скрытое поле легко подделать; доверять форме
-  нельзя даже в учебном проекте.
+  нельзя даже в учебном проекте. Роль сверяется со списком `APPROVAL_ROLES`, решение — двумя
+  сравнениями: после них TypeScript сужает строку до `'approved' | 'rejected'`, и приведение типов
+  не нужно.
 - **`comment` обрезается и превращается в `null`.** Пустая строка для API — не то же самое, что
   отсутствие комментария.
-- **`return { ok: true }`** — успешный результат действия. SvelteKit после него перезапустит `load`
-  (при `use:enhance` — без перезагрузки страницы).
+- **`redirect(303, …)` после успеха** — обязательный финал действия. С `{ ok: true }` браузер остаётся
+  на результате POST, и F5 повторяет отправку: документ уходит на согласование второй раз, а «Сохранить
+  версию» плодит ещё одну версию. `redirect` выбрасывает исключение, поэтому стоит **после** `try`:
+  иначе собственный `catch` его поймает.
 - **`fail(error.status, …)`** — статус сохраняется: 400 останется 400, 409 — 409. Это важно для
   тестов и для семантики.
+
+### 3.2 Типы и подписи
+
+Карточка работает с согласованиями, поэтому в `types.ts` появляются типы, выведенные из той же схемы, и
+результаты действий:
+
+```ts
+export type Approval = DocumentCard['approvals'][number];
+export type ApprovalRole = Approval['role'];
+export type ApprovalDecision = Approval['decision'];
+
+export type StatusResult =
+	paths['/api/documents/{id}/submit']['post']['responses'][200]['content']['application/json'];
+
+export type VersionResult =
+	paths['/api/documents/{id}/versions']['post']['responses'][200]['content']['application/json'];
+```
+
+В `statuses.ts` — список ролей и подписи решений (подписи ролей там с главы 04):
+
+```ts
+export const APPROVAL_ROLES: ApprovalRole[] = ['lawyer', 'economist'];
+
+export const DECISION_TITLES: Record<ApprovalDecision, string> = {
+	pending: 'ожидает',
+	approved: 'согласовано',
+	rejected: 'отклонено'
+};
+```
+
+`Record<ApprovalDecision, string>` снова страхует: новый статус согласования без подписи не скомпилируется.
+
+### 3.3 Функции клиента
 
 Дополните `web/src/lib/api.ts` четырьмя функциями (форма вызова — как в главе 04):
 
 ```ts
-export function addVersion(id: string, body: string): Promise<{ version: number }> {
+export function addVersion(id: string, body: string): Promise<VersionResult> {
 	return request(`/api/documents/${id}/versions`, {
 		method: 'POST',
 		body: JSON.stringify({ body }),
@@ -119,16 +180,16 @@ export function addVersion(id: string, body: string): Promise<{ version: number 
 	});
 }
 
-export function submitDocument(id: string): Promise<{ status: DocumentStatus }> {
+export function submitDocument(id: string): Promise<StatusResult> {
 	return request(`/api/documents/${id}/submit`, { method: 'POST', actor: 'user:demo' });
 }
 
 export function decide(
 	id: string,
-	role: 'lawyer' | 'economist',
+	role: ApprovalRole,
 	decision: 'approved' | 'rejected',
 	comment: string | null
-): Promise<{ status: DocumentStatus }> {
+): Promise<StatusResult> {
 	return request(`/api/documents/${id}/approvals/${role}/decision`, {
 		method: 'POST',
 		body: JSON.stringify({ decision, comment }),
@@ -136,7 +197,7 @@ export function decide(
 	});
 }
 
-export function signDocument(id: string): Promise<{ status: DocumentStatus }> {
+export function signDocument(id: string): Promise<StatusResult> {
 	return request(`/api/documents/${id}/sign`, { method: 'POST', actor: 'user:demo' });
 }
 ```
@@ -150,12 +211,21 @@ export function signDocument(id: string): Promise<{ status: DocumentStatus }> {
 ```svelte
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { DECISION_TITLES, ROLE_TITLES, STATUS_TITLES } from '$lib/statuses';
+	import { APPROVAL_ROLES, DECISION_TITLES, ROLE_TITLES, STATUS_TITLES } from '$lib/statuses';
+	import type { ApprovalRole } from '$lib/types';
+	import type { PageProps } from './$types';
 
-	let { data, form } = $props();
+	let { data, form }: PageProps = $props();
+
 	const doc = $derived(data.document);
-	const current = $derived(doc.versions.find((v) => v.version === doc.currentVersion));
+	const current = $derived(doc.versions.find((version) => version.version === doc.currentVersion));
 	const canEdit = $derived(doc.status === 'draft' || doc.status === 'rejected');
+
+	// Ввод держим в состоянии: после неудачного решения текст не пропадает.
+	let comments = $state(
+		Object.fromEntries(APPROVAL_ROLES.map((role) => [role, ''])) as Record<ApprovalRole, string>
+	);
+	let newBody = $state('');
 </script>
 
 <svelte:head><title>{doc.regNumber}</title></svelte:head>
@@ -164,15 +234,14 @@ export function signDocument(id: string): Promise<{ status: DocumentStatus }> {
 	<h1 class="text-2xl font-bold">{doc.regNumber} — {doc.title}</h1>
 	<p class="mt-1 text-sm text-gray-600" data-testid="meta">
 		Статус: <strong data-testid="status">{STATUS_TITLES[doc.status]}</strong>, версия {doc.currentVersion}
-		· <a class="text-blue-700" href="/process?documentId={doc.id}">показать процесс</a>
 	</p>
 
 	{#if form?.error}
-		<p class="mt-2 text-red-600" data-testid="form-error">{form.error}</p>
+		<p class="mt-4 text-red-600" data-testid="form-error">{form.error}</p>
 	{/if}
 
 	<section class="mt-4 flex gap-2">
-		{#if doc.status === 'draft' || doc.status === 'rejected'}
+		{#if canEdit}
 			<form method="POST" action="?/submit">
 				<button class="rounded bg-blue-600 px-3 py-2 text-white" data-testid="submit">
 					Отправить на согласование
@@ -188,24 +257,29 @@ export function signDocument(id: string): Promise<{ status: DocumentStatus }> {
 
 	<section class="mt-6">
 		<h2 class="text-lg font-semibold">Текущая версия {doc.currentVersion}</h2>
-		<pre class="mt-2 whitespace-pre-wrap rounded bg-gray-100 p-3 text-sm" data-testid="current-body"
-			>{current?.body ?? ''}</pre>
+		<pre
+			class="mt-2 whitespace-pre-wrap rounded bg-gray-100 p-3 text-sm"
+			data-testid="current-body">{current?.body ?? ''}</pre>
 	</section>
 
 	<section class="mt-6">
-		<h2 class="text-lg font-semibold">Визы</h2>
+		<h2 class="text-lg font-semibold">Согласования</h2>
 		<div class="mt-2 grid gap-3 md:grid-cols-2">
 			{#each doc.approvals as approval (approval.role)}
 				<article class="rounded border p-3" data-testid="approval">
 					<p class="font-medium">
 						{ROLE_TITLES[approval.role]}: {DECISION_TITLES[approval.decision]}
 					</p>
-					{#if approval.comment}<p class="text-sm text-gray-600">{approval.comment}</p>{/if}
+					{#if approval.comment}
+						<p class="text-sm text-gray-600">{approval.comment}</p>
+					{/if}
 					{#if doc.status === 'on_approval' && approval.decision === 'pending'}
 						<form method="POST" action="?/decision" use:enhance class="mt-2 flex flex-col gap-2">
 							<input type="hidden" name="role" value={approval.role} />
 							<textarea
 								name="comment"
+								bind:value={comments[approval.role]}
+								aria-label="Комментарий к решению"
 								placeholder="Комментарий (обязателен при отклонении)"
 								class="rounded border p-2 text-sm"
 							></textarea>
@@ -224,6 +298,8 @@ export function signDocument(id: string): Promise<{ status: DocumentStatus }> {
 						</form>
 					{/if}
 				</article>
+			{:else}
+				<p class="text-sm text-gray-600">Согласований пока нет: отправьте документ, и здесь появятся решения ролей.</p>
 			{/each}
 		</div>
 	</section>
@@ -231,8 +307,22 @@ export function signDocument(id: string): Promise<{ status: DocumentStatus }> {
 	{#if canEdit}
 		<section class="mt-6">
 			<h2 class="text-lg font-semibold">Новая версия</h2>
-			<form method="POST" action="?/addVersion" use:enhance class="mt-2 flex flex-col gap-2">
-				<textarea name="body" class="rounded border p-2" rows="4" placeholder="Текст новой версии"
+			<form
+				method="POST"
+				action="?/addVersion"
+				use:enhance={() => async ({ result, update }) => {
+					await update();
+					if (result.type !== 'failure' && result.type !== 'error') newBody = '';
+				}}
+				class="mt-2 flex flex-col gap-2"
+			>
+				<textarea
+					name="body"
+					bind:value={newBody}
+					aria-label="Текст новой версии"
+					class="rounded border p-2"
+					rows="4"
+					placeholder="Текст новой версии"
 				></textarea>
 				<button class="w-fit rounded bg-blue-600 px-3 py-2 text-white">Сохранить версию</button>
 			</form>
@@ -259,6 +349,17 @@ export function signDocument(id: string): Promise<{ status: DocumentStatus }> {
 </main>
 ```
 
+Поля формы связаны через `bind:value`: введённый комментарий не пропадёт, если рядом успеет
+согласовать другая роль, а поле новой версии очищается после успешного сохранения — это делает
+callback у `use:enhance`. Без `bind:value` Svelte перерисует поле из `data`, и текст потеряется.
+
+Если согласований ещё нет (черновик), вместо карточек показывается подсказка «Согласований пока нет:
+отправьте документ, и здесь появятся решения ролей». У текстовых полей есть `aria-label`: placeholder подписью не считается, а скринридер
+читает именно его.
+
+Ссылки на схему процесса в шапке пока нет: маршрут `/process` появится в главе 06, там же вернём и
+ссылку «показать процесс».
+
 ### 4.2 Как работают две кнопки в одной форме
 
 ```html
@@ -269,7 +370,7 @@ export function signDocument(id: string): Promise<{ status: DocumentStatus }> {
 Браузер отправляет пару `decision=approved` **только от нажатой кнопки**. Второй кнопки в теле
 запроса нет вообще. Сервер читает `data.get('decision')` и получает нужное значение.
 
-Тот же приём с скрытым полем `role`: в каждой карточке визы своя форма, поэтому роль не надо
+Тот же приём с скрытым полем `role`: в каждой карточке согласования своя форма, поэтому роль не надо
 угадывать.
 
 ### 4.3 Что делает `use:enhance`
@@ -279,11 +380,14 @@ export function signDocument(id: string): Promise<{ status: DocumentStatus }> {
 - применяет ответ действия (`form`, редиректы, ошибки);
 - **перезапускает `load`** — данные на странице обновляются сами.
 
-Поэтому после «Согласовать» статус и визы меняются без `window.location.reload()`. Если бы
+Поэтому после «Согласовать» статус и согласования меняются без `window.location.reload()`. Если бы
 `use:enhance` не было, форма всё равно работала бы — просто с полной перезагрузкой.
 
 Важно: `enhance` **делает** `invalidateAll()` за вас. Ручной вызов нужен только в нестандартных
 сценариях (например, после `fetch` в обход form actions).
+
+Редирект `303` из действия `enhance` тоже обрабатывает: переходит на ту же страницу заново и подтягивает
+данные, поэтому адрес не меняется, а повторная отправка формы при обновлении страницы невозможна.
 
 ### 4.4 Почему `$derived`
 
@@ -306,14 +410,14 @@ npm run dev
 Сценарии руками:
 
 1. Создать документ → карточка, статус «черновик», кнопка «Отправить на согласование».
-2. Нажать «Отправить» → «на согласовании», появились две визы «юрист: ожидает» и
+2. Нажать «Отправить» → «на согласовании», появились два согласования «юрист: ожидает» и
    «экономист: ожидает».
-3. В визе юриста нажать «Согласовать» → «юрист: согласовано», статус не изменился.
-4. В визе экономиста нажать «Отклонить» без комментария → **над формой** текст «При отклонении
+3. В согласовании юриста нажать «Согласовать» → «юрист: согласовано», статус не изменился.
+4. В согласовании экономиста нажать «Отклонить» без комментария → **над формой** текст «При отклонении
    комментарий обязателен», статус прежний.
 5. Вписать комментарий и нажать «Отклонить» → статус «отклонён», появилась форма новой версии.
 6. Сохранить версию → «версия 2», в истории версий две записи, в ленте `version.added`.
-7. «Отправить на согласование» → снова «на согласовании», обе визы «ожидает».
+7. «Отправить на согласование» → снова «на согласовании», оба согласования «ожидает».
 8. Согласовать обе → «согласован», появилась кнопка «Подписать».
 9. Подписать → «подписан», кнопки и форма новой версии исчезли.
 
@@ -339,6 +443,8 @@ curl -s -H 'Accept: text/html' -H 'content-type: application/x-www-form-urlencod
 | Скрытое поле роли пустое | `value={approval.role}` внутри `{#each}` по другой переменной | проверить имя переменной |
 | Дата «Invalid Date» | API вернул не ISO-строку | в схеме ответа поле `createdAt` описано как `string`, в БД это timestamptz |
 | После правок API ведёт себя странно | `tsx watch` не перезапустился после ошибки | убить процесс и `npm run dev` заново (проверено: был случай со «старым» сервером на порту) |
+| Карточка несуществующего id отдаёт `500` | `load` пробрасывает ошибку API наружу | `isApiError(error) && error.status < 500` → `error(status, message)` |
+| `error instanceof ApiError` не работает | `ApiError` — тип, а не класс | проверять `isApiError(error)` из `$lib/api` |
 
 ---
 

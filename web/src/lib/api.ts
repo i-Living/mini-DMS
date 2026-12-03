@@ -1,5 +1,14 @@
 import { env } from '$env/dynamic/public';
-import type { CreatedDocument, DocumentCard, DocumentStatus, DocumentSummary } from './types';
+import type {
+	ApprovalDecision,
+	ApprovalRole,
+	CreatedDocument,
+	DocumentCard,
+	DocumentStatus,
+	DocumentSummary,
+	StatusResult,
+	VersionResult
+} from './types';
 
 export type ApiError = Error & { readonly status: number; readonly code: string };
 
@@ -60,4 +69,33 @@ export function createDocument(title: string): Promise<CreatedDocument> {
 		body: JSON.stringify({ title }),
 		actor: 'user:demo'
 	});
+}
+
+export function addVersion(id: string, body: string): Promise<VersionResult> {
+	return request(`/api/documents/${id}/versions`, {
+		method: 'POST',
+		body: JSON.stringify({ body }),
+		actor: 'user:demo'
+	});
+}
+
+export function submitDocument(id: string): Promise<StatusResult> {
+	return request(`/api/documents/${id}/submit`, { method: 'POST', actor: 'user:demo' });
+}
+
+export function decide(
+	id: string,
+	role: ApprovalRole,
+	decision: 'approved' | 'rejected',
+	comment: string | null
+): Promise<StatusResult> {
+	return request(`/api/documents/${id}/approvals/${role}/decision`, {
+		method: 'POST',
+		body: JSON.stringify({ decision, comment }),
+		actor: `user:${role}`
+	});
+}
+
+export function signDocument(id: string): Promise<StatusResult> {
+	return request(`/api/documents/${id}/sign`, { method: 'POST', actor: 'user:demo' });
 }
