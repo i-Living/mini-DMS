@@ -72,6 +72,7 @@ sibedge-lab/
   web/src/
     routes/                     +page(+page.server), documents/[id], process
     lib/api.ts, lib/types.ts, lib/statuses.ts, lib/schema.d.ts
+  web/static/process.bpmn       копия docs/process.bpmn, её читает /process
   docs/
     PLAN.md, process.bpmn, acceptance-protocol.md, guide/
 ```
@@ -148,8 +149,10 @@ cwd, корневой `.env` они не видят). API читает env в `s
   гидратацией.
 - Svelte 5: руны (`$props`, `$state`, `$derived`), обработчики-пропсы (`onclick`), `{@render children()}`.
   Синтаксис Svelte 4 (`export let`, `on:click`, `<slot>`) не использовать.
-- `/process` рисует `docs/process.bpmn` через Viewer из `bpmn-js`; id фиксированы: `start`, `task_draft`,
-  `task_lawyer`, `task_economist`, `gateway_all_approved`, `task_sign`, `end_signed`, `end_rejected`.
+- `/process` рисует `web/static/process.bpmn` (копию `docs/process.bpmn`) через Viewer из `bpmn-js`;
+  правя модель, обновлять обе копии — `diff docs/process.bpmn web/static/process.bpmn`. id фиксированы:
+  `start`, `task_draft`, `task_lawyer`, `task_economist`, `gateway_all_approved`, `task_sign`,
+  `end_signed`, `end_rejected`.
   Активный шаг — `canvas.addMarker(id, 'active')`, маппинг в `web/src/lib/statuses.ts`.
 
 ## Приёмка

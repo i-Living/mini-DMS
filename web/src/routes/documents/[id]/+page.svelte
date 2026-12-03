@@ -23,6 +23,7 @@
 	<h1 class="text-2xl font-bold">{doc.regNumber} — {doc.title}</h1>
 	<p class="mt-1 text-sm text-gray-600" data-testid="meta">
 		Статус: <strong data-testid="status">{STATUS_TITLES[doc.status]}</strong>, версия {doc.currentVersion}
+		· <a class="text-blue-700" href="/process?documentId={doc.id}">показать процесс</a>
 	</p>
 
 	{#if form?.error}

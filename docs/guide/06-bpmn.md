@@ -219,22 +219,37 @@ export const STATUS_TO_BPMN: Record<DocumentStatus, string[]> = {
 ### 5.2 `web/src/routes/process/+page.server.ts`
 
 ```ts
-import { getDocument } from '$lib/api';
+import { getDocument, isApiError } from '$lib/api';
 import { STATUS_TO_BPMN } from '$lib/statuses';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url }) => {
 	const documentId = url.searchParams.get('documentId');
-	if (!documentId) return { document: null, activeIds: [] as string[] };
-	const document = await getDocument(documentId);
-	return {
-		document: { id: document.id, regNumber: document.regNumber, status: document.status },
-		activeIds: STATUS_TO_BPMN[document.status]
-	};
+	if (!documentId) return { document: null, activeIds: [] as string[], loadError: null };
+
+	try {
+		const document = await getDocument(documentId);
+		return {
+			document: { id: document.id, regNumber: document.regNumber, status: document.status },
+			activeIds: STATUS_TO_BPMN[document.status],
+			loadError: null
+		};
+	} catch (err) {
+		// Схема полезна и без документа: показываем её, а ошибку API — текстом над ней.
+		if (isApiError(err)) {
+			return { document: null, activeIds: [] as string[], loadError: err.message };
+		}
+		throw err;
+	}
 };
 ```
 
 Страница работает и без `documentId` — просто показывает схему без подсветки.
+
+Ошибку API `load` не выбрасывает, а отдаёт текстом (`loadError`): схема полезна и сама по себе, поэтому
+при удалённом документе или лежащем API страница рисует модель и пишет причину над ней, как список в
+главе 04. Исключение — не-`ApiError`: такие ошибки (`PUBLIC_API_URL` не задан, битый JSON) пробрасываем,
+иначе они замаскируются под «документ не найден».
 
 Теперь верните две ссылки, убранные до появления маршрута (в меню и в шапке карточки):
 
@@ -265,15 +280,19 @@ export const load: PageServerLoad = async ({ url }) => {
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { STATUS_TITLES } from '$lib/statuses';
+	import type { PageProps } from './$types';
 
-	type BpmnCanvas = { zoom: (value: string) => void; addMarker: (id: string, className: string) => void };
+	type BpmnCanvas = {
+		zoom: (value: string) => void;
+		addMarker: (id: string, className: string) => void;
+	};
 	type BpmnViewerInstance = {
 		importXML: (xml: string) => Promise<unknown>;
 		get: (name: string) => unknown;
 		destroy: () => void;
 	};
 
-	let { data } = $props();
+	let { data }: PageProps = $props();
 	let container: HTMLDivElement;
 	let error = $state<string | null>(null);
 
@@ -311,12 +330,25 @@ export const load: PageServerLoad = async ({ url }) => {
 <main class="mx-auto max-w-5xl p-6">
 	<h1 class="text-2xl font-bold">Схема согласования</h1>
 	{#if data.document}
-		<p class="mt-1 text-sm text-gray-600">
-			{data.document.regNumber} · статус: {STATUS_TITLES[data.document.status]}
+		<p class="mt-1 text-sm text-gray-600" data-testid="meta">
+			{data.document.regNumber} · статус: <strong data-testid="status"
+				>{STATUS_TITLES[data.document.status]}</strong
+			>
+		</p>
+	{:else}
+		<p class="mt-1 text-sm text-gray-600">Схема без подсветки: откройте её из карточки документа.</p>
+	{/if}
+	{#if data.loadError}
+		<p class="mt-2 rounded border border-red-300 bg-red-50 p-2 text-sm text-red-700" data-testid="load-error">
+			{data.loadError}
 		</p>
 	{/if}
 	{#if error}<p class="mt-2 text-red-600">{error}</p>{/if}
-	<div bind:this={container} class="mt-4 h-[420px] w-full rounded border bg-white" data-testid="bpmn"></div>
+	<div
+		bind:this={container}
+		class="mt-4 h-[420px] w-full rounded border bg-white"
+		data-testid="bpmn"
+	></div>
 </main>
 
 <style>
@@ -357,7 +389,7 @@ export const load: PageServerLoad = async ({ url }) => {
 
 ## 7. Проверка
 
-1. Скопируйте модель в статику:
+1. Скопируйте модель в статику (в репозитории копия уже лежит, при правке модели обновляйте обе):
 
    ```bash
    cp docs/process.bpmn web/static/process.bpmn

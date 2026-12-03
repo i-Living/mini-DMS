@@ -28,3 +28,12 @@ export const DECISION_TITLES: Record<ApprovalDecision, string> = {
 	approved: 'согласовано',
 	rejected: 'отклонено'
 };
+
+/** Статус → id элементов BPMN, которые подсвечиваются на схеме. */
+export const STATUS_TO_BPMN: Record<DocumentStatus, string[]> = {
+	draft: ['task_draft'],
+	on_approval: ['task_lawyer', 'task_economist'],
+	approved: ['task_sign'],
+	rejected: ['end_rejected'],
+	signed: ['end_signed']
+};
