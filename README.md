@@ -66,7 +66,3 @@ Camunda в рантайме, сидеры: демо-документы созд�
 - идемпотентность `POST /api/documents` по `Idempotency-Key`;
 - Camunda 8 Run + job worker отдельным скриптом;
 - RLS-политика на `documents`.
-
-## Долги
-
-- одна копия BPMN-модели вместо `docs/process.bpmn` + `web/static/process.bpmn`.

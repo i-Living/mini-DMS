@@ -169,11 +169,10 @@ sibedge-lab/
       documents/[id]/+page.svelte, documents/[id]/+page.server.ts
       process/+page.svelte, process/+page.server.ts
     src/lib/{api.ts,types.ts,statuses.ts,schema.d.ts}
-    static/process.bpmn        копия docs/process.bpmn для отдачи как статика
   docs/
     PLAN.md                    этот файл
     guide/00-overview.md … 07-acceptance.md, troubleshooting.md
-    process.bpmn
+    process.bpmn               единственная копия; web импортирует её как строку (?raw)
     acceptance-protocol.md     генерируется скриптом
   README.md
 ```

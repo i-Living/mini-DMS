@@ -869,11 +869,6 @@ Camunda в рантайме. Актор для журнала — заголов
 - идемпотентность `POST /api/documents` по `Idempotency-Key`;
 - Camunda 8 Run + job worker отдельным скриптом;
 - RLS-политика на `documents`.
-
-## Долги
-
-- сидеры с демо-документами (демо-набор создаётся руками или прогоном приёмки);
-- одна копия BPMN-модели вместо `docs/process.bpmn` + `web/static/process.bpmn`.
 ````
 
 Три команды запуска — требование `AGENTS.md`. Скриншот карточки добавьте в `docs/screenshot.png` и
