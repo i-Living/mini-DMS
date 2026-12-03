@@ -9,7 +9,12 @@ export const load: PageServerLoad = async ({ url }) => {
 	try {
 		const document = await getDocument(documentId);
 		return {
-			document: { id: document.id, regNumber: document.regNumber, status: document.status },
+			document: {
+				id: document.id,
+				regNumber: document.regNumber,
+				title: document.title,
+				status: document.status
+			},
 			activeIds: STATUS_TO_BPMN[document.status],
 			loadError: null
 		};

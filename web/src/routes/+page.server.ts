@@ -8,14 +8,26 @@ function parseStatus(value: string | null): DocumentStatus | undefined {
 	return DOCUMENT_STATUSES.find((status) => status === value);
 }
 
-export const load: PageServerLoad = async ({ url }) => {
-	const status = parseStatus(url.searchParams.get('status'));
+export const load: PageServerLoad = async ({ url, parent }) => {
+	const status = parseStatus(url.searchParams.get('status')) ?? null;
+	// Счётчики рейла общие для всех экранов и приходят из каркаса.
+	const { counts, countsError } = await parent();
+
 	try {
-		return { documents: await listDocuments(status), status: status ?? null, loadError: null };
+		// Список грузим в загрузчике страницы, а не берём из каркаса: при смене фильтра
+		// он перечитывается всегда, даже если предыдущая загрузка упала на недоступном API.
+		const documents = await listDocuments(status ?? undefined);
+		return { documents, counts, countsError, waiting: counts.waiting, status, loadError: null };
 	} catch (error) {
-		// Недоступный API приходит как ApiError со статусом 503; остальное — настоящая ошибка.
-		if (isApiError(error)) return { documents: [], status: status ?? null, loadError: error.message };
-		throw error;
+		if (!isApiError(error)) throw error;
+		return {
+			documents: [],
+			counts,
+			countsError,
+			waiting: counts.waiting,
+			status,
+			loadError: error.message
+		};
 	}
 };
 

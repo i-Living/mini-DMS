@@ -11,6 +11,9 @@ import type {
 
 export type ApiError = Error & { readonly status: number; readonly code: string };
 
+/** Заглушка авторизации: API берёт актора из x-actor, интерфейс показывает его же. */
+export const ACTOR = 'user:demo';
+
 /** Ошибка API — обычный Error с полями ответа: классы в своём коде не используем. */
 function apiError(status: number, code: string, message: string): ApiError {
 	const error = Object.assign(new Error(message), { status, code });
@@ -66,7 +69,7 @@ export function createDocument(title: string): Promise<CreatedDocument> {
 	return request<CreatedDocument>('/api/documents', {
 		method: 'POST',
 		body: JSON.stringify({ title }),
-		actor: 'user:demo'
+		actor: ACTOR
 	});
 }
 
@@ -74,12 +77,12 @@ export function addVersion(id: string, body: string): Promise<VersionResult> {
 	return request(`/api/documents/${id}/versions`, {
 		method: 'POST',
 		body: JSON.stringify({ body }),
-		actor: 'user:demo'
+		actor: ACTOR
 	});
 }
 
 export function submitDocument(id: string): Promise<StatusResult> {
-	return request(`/api/documents/${id}/submit`, { method: 'POST', actor: 'user:demo' });
+	return request(`/api/documents/${id}/submit`, { method: 'POST', actor: ACTOR });
 }
 
 export function decide(
@@ -96,5 +99,5 @@ export function decide(
 }
 
 export function signDocument(id: string): Promise<StatusResult> {
-	return request(`/api/documents/${id}/sign`, { method: 'POST', actor: 'user:demo' });
+	return request(`/api/documents/${id}/sign`, { method: 'POST', actor: ACTOR });
 }
