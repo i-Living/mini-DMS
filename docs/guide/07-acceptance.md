@@ -112,6 +112,9 @@ async function createDocument(page: Page, title: string): Promise<void> {
 	await page.goto('/');
 	await page.getByRole('textbox', { name: 'Название' }).fill(title);
 	await page.getByTestId('create-submit').click();
+	// Создание — полная перезагрузка с редиректом на карточку: дождёмся её, иначе ожидание ниже
+	// поймает сразу несколько `status` (по одному в строке списка) и упадёт на strict mode.
+	await page.waitForURL(/\/documents\/[0-9a-f-]{36}$/);
 	await expect(page.getByTestId('status')).toHaveText('черновик');
 }
 
@@ -151,7 +154,7 @@ test('3. Отправка на согласование создаёт два с
 	await expect(row).toContainText('юрист, экономист');
 });
 
-test('4. После одной согласования статус не меняется, ждёт второго', async ({ page }) => {
+test('4. После одного согласования статус не меняется, ждёт второго', async ({ page }) => {
 	const title = uniqueTitle('Приказ');
 	await createDocument(page, title);
 	await page.getByTestId('submit').click();
@@ -212,6 +215,11 @@ test('7. Отклонение с комментарием и повторная 
 - **В сценарии 6 проверяется отсутствие кнопок** после подписи — так проверяется неизменяемость
   с точки зрения пользователя.
 - **В сценарии 7 проверяется сброс согласований** после повторной отправки.
+- **`waitForURL(/\/documents\//)` после создания** — без него ожидание `status` может застать
+  список с десятком `data-testid="status"` и упасть на strict mode: Playwright ждёт один элемент,
+  а видит много. Заодно это честная проверка, что редирект после `POST` действительно случился.
+- **В списке ячейка статуса помечена `row-status`**, а не `status`: одинаковый testid на двух
+  страницах делает селекторы неоднозначными.
 
 ### 4.2 Прогон
 
@@ -436,12 +444,14 @@ npm run acceptance             # из корня
 /**
  * Проверяет, что модули не импортируют внутренности друг друга.
  * Разрешено: modules/<чужой>/public.ts. Запрещено: service|repository|schemas|models.
+ * Понимает и относительные пути (`../approvals/service`), и алиасы с `modules/...`.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = new URL('../api/src/modules', import.meta.url).pathname;
-const OWNER = /modules\/([a-z-]+)\/(public|service|repository|schemas|models)\.ts/;
+const ROOT = fileURLToPath(new URL('../api/src/modules', import.meta.url));
+const OWNER = /modules\/([a-z-]+)\/(public|service|repository|schemas|models)(?:\.ts)?$/;
 
 function walk(dir) {
 	return readdirSync(dir).flatMap((entry) => {
@@ -456,9 +466,20 @@ for (const file of walk(ROOT)) {
 	if (!ownerMatch) continue;
 	const owner = ownerMatch[1];
 	const source = readFileSync(file, 'utf8');
-	for (const match of source.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
-		const specifier = match[1];
-		const target = specifier.match(OWNER);
+	// Два вида импорта: `import { x } from '…'` и побочный `import '…'` — второй без `from`,
+	// и на нём проверка «в лоб» пропускала бы нарушение.
+	const specifiers = [
+		...source.matchAll(/from\s+['"]([^'"]+)['"]/g),
+		...source.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm)
+	].map((match) => match[1]);
+
+	for (const specifier of specifiers) {
+		// Относительный импорт разрешаем от самого файла: иначе `../approvals/service` проходит
+		// проверку только потому, что в строке нет слова `modules/`.
+		const resolved = specifier.startsWith('.')
+			? resolve(dirname(file), specifier)
+			: specifier.replace(/\.ts$/, '');
+		const target = resolved.match(OWNER);
 		if (!target) continue;
 		const [, targetModule, targetFile] = target;
 		if (targetModule !== owner && targetFile !== 'public') {
@@ -483,8 +504,18 @@ npm run check:boundaries
 ```
 
 Проверьте, что скрипт действительно ловит нарушение: временно добавьте в
-`documents/service.ts` импорт `../approvals/service.ts` — команда должна завершиться с кодом 1 и
-напечатать файл и импорт.
+`documents/service.ts` импорт `../approvals/service` — команда должна завершиться с кодом 1 и
+напечатать файл и импорт. Обратная проверка: `../approvals/public` и `./repository` проходят.
+
+Две вещи, на которых наивная версия проверки ломается:
+
+- импорт в коде относительный (`../approvals/service`), а регулярное выражение ищет `modules/…` —
+  такой импорт просто не находится. Поэтому спецификатор разрешается от самого файла;
+- побочный импорт `import '../approvals/service'` не содержит `from`, и его не видит поиск по
+  `from '…'`. Поэтому сканируются оба вида.
+
+Оба случая проверены: каждый даёт код 1 и строку вида
+`api/src/modules/documents/service.ts: импорт ../approvals/service`.
 
 ---
 
@@ -495,8 +526,11 @@ npm run check:boundaries
 ````markdown
 # Мини-СЭД
 
-Справочник документов с согласованием: версии, два согласования (юрист, экономист), журнал действий,
-BPMN-схема с подсветкой шага.
+Документы с неизменяемыми версиями, двумя согласованиями (юрист, экономист), подписью и журналом
+действий; BPMN-схема процесса с подсветкой текущего шага. Учебный проект под стек вакансии Sibedge:
+full stack на TypeScript, модульная архитектура, типы клиента из OpenAPI.
+
+![Карточка документа](docs/screenshot.png)
 
 ## Запуск
 
@@ -507,20 +541,45 @@ npm install && npm run db:migrate
 npm run dev          # api :3000, web :5173
 ```
 
+Env: `DATABASE_URL`, `API_PORT` — у api, `PUBLIC_API_URL` — у web. Нет переменной — процесс падает на
+старте с понятным сообщением; дефолтов в коде нет.
+
 ## Проверка
 
 ```bash
-npm run check            # типы
-npm run test:e2e         # 7 сценариев в браузере
-npm run acceptance       # протокол docs/acceptance-protocol.md
+npm run check              # типы api и web
+npm run check:boundaries   # модули не импортируют внутренности друг друга
+npm run test:e2e           # 7 сценариев приёмки в браузере (Playwright)
+npm run acceptance         # протокол docs/acceptance-protocol.md, нужен поднятый api
 ```
 
-- API и Swagger: http://localhost:3000/docs
-- Список: http://localhost:5173
+Приёмка — [docs/acceptance-protocol.md](docs/acceptance-protocol.md): таблица «сценарий → шаги →
+ожидание → результат → дата прогона», собирается скриптом из фактических ответов API.
+
+## Где что
+
+| Что | Адрес |
+|---|---|
+| Список документов | http://localhost:5173 |
+| Схема процесса | http://localhost:5173/process |
+| API и Swagger UI | http://localhost:3000/docs |
+| OpenAPI JSON | http://localhost:3000/docs/json |
+
+## Стек
+
+Fastify 5 (схемы JSON → OpenAPI) · PostgreSQL 16 + Sequelize 6 + `sequelize-cli` · SvelteKit 2 +
+Svelte 5 (runes) + Tailwind 4 · `bpmn-js` Viewer · Playwright + приёмочный скрипт через API.
+
+## Документация
+
+- [docs/PLAN.md](docs/PLAN.md) — спека: модель данных, API, правила переходов, этапы, приёмка.
+- [docs/guide/](docs/guide/) — пошаговый гайд по этапам 0–6 с объяснениями технологии.
+- [AGENTS.md](AGENTS.md) — правила работы в репозитории, команды и грабли.
 
 ## Чего нет (сознательно)
 
-Авторизация, загрузка файлов, ЭП, уведомления, поиск, архив, CI, Camunda в рантайме.
+Авторизация и роли, загрузка файлов, ЭП, уведомления, поиск, архив, экспорт, i18n, CI, деплой,
+Camunda в рантайме. Актор для журнала — заголовок `x-actor` (по умолчанию `user:demo`).
 
 ## Идеи на потом
 
@@ -530,8 +589,9 @@ npm run acceptance       # протокол docs/acceptance-protocol.md
 
 ## Долги
 
-- правило ESLint `no-restricted-imports` для границ модулей (сейчас `npm run check:boundaries`);
-- сидеры с демо-документами.
+- правило ESLint `no-restricted-imports` для границ модулей — сейчас `npm run check:boundaries`;
+- сидеры с демо-документами (демо-набор создаётся руками или прогоном приёмки);
+- одна копия BPMN-модели вместо `docs/process.bpmn` + `web/static/process.bpmn`.
 ````
 
 Три команды запуска — требование `AGENTS.md`. Скриншот карточки добавьте в `docs/screenshot.png` и

@@ -1,0 +1,30 @@
+import { defineConfig, devices } from '@playwright/test';
+
+/** Адрес API: тот же, что PUBLIC_API_URL у веба (по умолчанию порт из .env.example). */
+const API_URL = process.env.PUBLIC_API_URL ?? 'http://localhost:3000';
+
+export default defineConfig({
+	testDir: './api/test/e2e',
+	fullyParallel: false,
+	workers: 1,
+	reporter: [['list']],
+	use: {
+		baseURL: 'http://localhost:5173',
+		trace: 'retain-on-failure'
+	},
+	projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+	webServer: [
+		{
+			command: 'npm run dev --workspace api',
+			url: `${API_URL}/health`,
+			reuseExistingServer: true,
+			timeout: 60_000
+		},
+		{
+			command: 'npm run dev --workspace web',
+			url: 'http://localhost:5173',
+			reuseExistingServer: true,
+			timeout: 60_000
+		}
+	]
+});
