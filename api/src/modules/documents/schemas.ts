@@ -1,3 +1,14 @@
+const approvalRow = {
+	type: 'object',
+	required: ['role', 'decision', 'comment', 'decidedAt'],
+	properties: {
+		role: { type: 'string', enum: ['lawyer', 'economist'] },
+		decision: { type: 'string', enum: ['pending', 'approved', 'rejected'] },
+		comment: { type: ['string', 'null'] },
+		decidedAt: { type: ['string', 'null'] }
+	}
+} as const;
+
 export const documentSchemas = {
 	documentIdParams: {
 		type: 'object',
@@ -28,9 +39,26 @@ export const documentSchemas = {
 		additionalProperties: false,
 		properties: { body: { type: 'string', minLength: 1 } }
 	},
+	decisionBody: {
+		type: 'object',
+		required: ['decision'],
+		additionalProperties: false,
+		properties: {
+			decision: { type: 'string', enum: ['approved', 'rejected'] },
+			comment: { type: 'string', maxLength: 2000 }
+		}
+	},
+	decisionResponse: {
+		type: 'object',
+		required: ['status', 'approvals'],
+		properties: {
+			status: { type: 'string' },
+			approvals: { type: 'array', items: approvalRow }
+		}
+	},
 	documentCard: {
 		type: 'object',
-		required: ['id', 'regNumber', 'title', 'status', 'currentVersion', 'versions', 'audit'],
+		required: ['id', 'regNumber', 'title', 'status', 'currentVersion', 'versions', 'approvals', 'audit'],
 		properties: {
 			id: { type: 'string' },
 			regNumber: { type: 'string' },
@@ -49,6 +77,7 @@ export const documentSchemas = {
 					}
 				}
 			},
+			approvals: { type: 'array', items: approvalRow },
 			audit: {
 				type: 'array',
 				items: {

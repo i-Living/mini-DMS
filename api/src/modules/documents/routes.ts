@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import * as documents from './public.ts';
 import { documentSchemas } from './schemas.ts';
+import type { ApprovalDecision, ApprovalRole } from '../../models/approval.ts';
 
 function actorOf(request: FastifyRequest): string {
 	const header = request.headers['x-actor'];
@@ -88,6 +89,60 @@ export async function registerDocumentRoutes(app: FastifyInstance): Promise<void
 			const { id } = request.params as { id: string };
 			const { body } = request.body as { body: string };
 			return documents.addVersion(id, body, actorOf(request));
+		}
+	);
+
+	app.post(
+		'/api/documents/:id/submit',
+		{
+			schema: {
+				tags: ['documents'],
+				params: documentSchemas.documentIdParams,
+				response: { 200: documentSchemas.statusResponse }
+			}
+		},
+		async (request) => {
+			const { id } = request.params as { id: string };
+			return documents.submit(id, actorOf(request));
+		}
+	);
+
+	app.post(
+		'/api/documents/:id/approvals/:role/decision',
+		{
+			schema: {
+				tags: ['documents'],
+				params: {
+					type: 'object',
+					required: ['id', 'role'],
+					properties: {
+						id: { type: 'string', format: 'uuid' },
+						role: { type: 'string', enum: ['lawyer', 'economist'] }
+					}
+				},
+				body: documentSchemas.decisionBody,
+				response: { 200: documentSchemas.decisionResponse }
+			}
+		},
+		async (request) => {
+			const { id, role } = request.params as { id: string; role: ApprovalRole };
+			const { decision, comment } = request.body as { decision: ApprovalDecision; comment?: string };
+			return documents.decide(id, role, decision, comment ?? null, actorOf(request));
+		}
+	);
+
+	app.post(
+		'/api/documents/:id/sign',
+		{
+			schema: {
+				tags: ['documents'],
+				params: documentSchemas.documentIdParams,
+				response: { 200: documentSchemas.statusResponse }
+			}
+		},
+		async (request) => {
+			const { id } = request.params as { id: string };
+			return documents.sign(id, actorOf(request));
 		}
 	);
 }

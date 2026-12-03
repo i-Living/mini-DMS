@@ -220,6 +220,15 @@ export async function decide(
 
 ## 4. Переходы в модуле `documents`
 
+Модулю нужен доступ к визам и типы решений. В `documents/service.ts` первая строка встаёт рядом с
+остальными `import *`, а вторая заменяет прежнюю `import type { ApprovalRole } …` — к типу роли
+добавляется тип решения:
+
+```ts
+import * as approvalsModule from '../approvals/public.ts';
+import type { ApprovalDecision, ApprovalRole } from '../../models/approval.ts';
+```
+
 ### 4.1 Отправка на согласование
 
 ```ts
@@ -453,6 +462,15 @@ documentCard: {
 описать поля.
 
 ### 5.2 Роуты
+
+Роуты используют типы визы для приведения `request.params` и `request.body` — добавьте импорт в
+`routes.ts`:
+
+```ts
+import type { ApprovalDecision, ApprovalRole } from '../../models/approval.ts';
+```
+
+Дальше — три новых обработчика, их место в конце `registerDocumentRoutes`:
 
 ```ts
 app.post(
