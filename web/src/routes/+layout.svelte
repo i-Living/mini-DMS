@@ -44,19 +44,12 @@
 		return DOCUMENT_STATUSES.find((status) => status === value) ?? null;
 	});
 
-	const apiHost = $derived.by(() => {
-		try {
-			return new URL(data.apiUrl).host;
-		} catch {
-			return data.apiUrl || '—';
-		}
-	});
-	const health = $derived(path === '/' ? `api ${apiHost} · postgres 16` : '');
+	const health = $derived(path === '/' ? 'postgres 16' : '');
 	const statusLeft = $derived(
 		path === '/'
 			? health
 			: path.startsWith('/documents')
-				? `api ${apiHost} · документ ${pageData.document?.regNumber ?? '—'}`
+				? `документ ${pageData.document?.regNumber ?? '—'}`
 				: 'docs/process.bpmn · approval_process · 8 элементов'
 	);
 	const statusRight = $derived(
