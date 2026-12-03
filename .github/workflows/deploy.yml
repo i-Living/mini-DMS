@@ -1,0 +1,225 @@
+name: Deploy mini-DMS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Один деплой за раз: второй пуш ждёт, но не отменяет уже идущий (образы уже в GHCR).
+concurrency:
+  group: deploy-mini-dms
+  cancel-in-progress: false
+
+env:
+  IMAGE_BASE: ghcr.io/${{ github.repository }}
+
+jobs:
+  # ─────────────────────────────────────────────────────────
+  # Job 1: сборка двух образов (api, web) и публикация в GHCR
+  # ─────────────────────────────────────────────────────────
+  build-and-push:
+    name: Build & Push (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [api, web]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set lowercase image name
+        run: echo "IMAGE_LC=$(echo "${IMAGE_BASE}-${{ matrix.target }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: true
+          tags: |
+            ${{ env.IMAGE_LC }}:${{ github.sha }}
+            ${{ env.IMAGE_LC }}:latest
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+
+  # ─────────────────────────────────────────────────────────
+  # Job 2: VPS тянет образы и перезапускает стек
+  # ─────────────────────────────────────────────────────────
+  deploy:
+    name: Deploy to VPS
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Set env vars for deploy
+        run: |
+          {
+            echo "IMAGE_BASE_LC=$(echo "${IMAGE_BASE}" | tr '[:upper:]' '[:lower:]')"
+            echo "IMAGE_TAG=${GITHUB_SHA}"
+            echo "GITHUB_REPOSITORY=${GITHUB_REPOSITORY}"
+            echo "GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}"
+            echo "POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }}"
+            echo "PUBLIC_ORIGIN=${{ vars.PUBLIC_ORIGIN || 'https://mini-dms.devyourmind.ru' }}"
+          } >> "$GITHUB_ENV"
+
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          envs: IMAGE_BASE_LC,IMAGE_TAG,GITHUB_REPOSITORY,GITHUB_TOKEN,POSTGRES_PASSWORD,PUBLIC_ORIGIN
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || '22' }}
+          # Публичный ключ хоста (ed25519): без него библиотека проверяет подлинность
+          # сервера через InsecureIgnoreHostKey и отдаёт креды подставному хосту.
+          fingerprint: 'SHA256:Fxn064X1PEGncD5HqCuVfU/tR/ltSmF69OrEFFuZh2Q'
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+
+            on_error() {
+              echo "❌ Деплой упал на строке $1"
+              echo "=== Статус контейнеров ==="
+              docker compose -f docker-compose.prod.yml ps || true
+              echo "=== Логи ==="
+              docker compose -f docker-compose.prod.yml logs --tail 40 || true
+            }
+            trap 'on_error $LINENO' ERR
+
+            cd /app
+            # Bootstrap на чистом сервере: дальше только синхронизация с main.
+            # .env в .gitignore, поэтому checkout/reset его не трогают.
+            if [ ! -d "sibedge-lab/.git" ]; then
+              echo "=== Первый деплой: клонируем репозиторий ==="
+              git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" sibedge-lab
+            fi
+
+            cd /app/sibedge-lab
+            echo "=== Синхронизация с main ==="
+            git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            git fetch origin main
+            # Конфигурация и образы должны быть из одной ревизии: IMAGE_TAG — это SHA,
+            # по которому собраны образы. Если коммит недостижим из main, checkout упадёт
+            # до записи .env, и расхождения конфига с образами не будет.
+            git checkout -f -B main "${IMAGE_TAG}"
+            git log --oneline -1
+
+            echo "=== Пишем .env из секретов ==="
+            : "${POSTGRES_PASSWORD:?секрет POSTGRES_PASSWORD не задан}"
+            # db получает пароль как есть, а в DATABASE_URL он должен быть
+            # URL-кодирован: sequelize декодирует %xx, и пароль с % исказится.
+            POSTGRES_PASSWORD_URL=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1], safe=""))' "${POSTGRES_PASSWORD}")
+            {
+              echo "POSTGRES_USER=sed"
+              echo "POSTGRES_DB=sed"
+              echo "POSTGRES_PASSWORD=${POSTGRES_PASSWORD}"
+              echo "POSTGRES_PASSWORD_URL=${POSTGRES_PASSWORD_URL}"
+              echo "PUBLIC_ORIGIN=${PUBLIC_ORIGIN}"
+              echo "API_IMAGE=${IMAGE_BASE_LC}-api"
+              echo "WEB_IMAGE=${IMAGE_BASE_LC}-web"
+              echo "IMAGE_TAG=${IMAGE_TAG}"
+              echo "API_PORT_HOST=3001"
+              echo "WEB_PORT_HOST=8084"
+            } > .env
+            chmod 600 .env
+
+            echo "=== Логин в GHCR ==="
+            GHCR_USER="${GITHUB_REPOSITORY%%/*}"
+            GHCR_USER="${GHCR_USER,,}"
+            LOGIN_OK=false
+            for i in 1 2 3; do
+              if echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin 2>/dev/null; then
+                LOGIN_OK=true
+                break
+              fi
+              echo "  повтор логина... ($i/3)"
+              sleep $((i * 3))
+            done
+            if [ "${LOGIN_OK}" != true ]; then
+              echo "❌ Не удалось залогиниться в GHCR"
+              exit 1
+            fi
+
+            echo "=== Тянем образы ${IMAGE_TAG} ==="
+            for i in 1 2 3; do
+              if docker compose -f docker-compose.prod.yml pull; then
+                break
+              fi
+              echo "  повтор pull... ($i/3)"
+              sleep $((i * 3))
+              [ "${i}" = 3 ] && { echo "❌ pull не удался"; exit 1; }
+            done
+
+            echo "=== Перезапуск ==="
+            docker compose -f docker-compose.prod.yml up -d --force-recreate --remove-orphans
+
+            echo "=== Ждём health ==="
+            HEALTHY=false
+            for i in $(seq 1 15); do
+              if curl -sf http://127.0.0.1:3001/health > /dev/null 2>&1; then
+                echo "api здоров"
+                HEALTHY=true
+                break
+              fi
+              echo "  ждём... ($i/15)"
+              sleep 2
+            done
+            if [ "${HEALTHY}" != true ]; then
+              echo "❌ api не поднялся за 30 секунд"
+              docker compose -f docker-compose.prod.yml logs --tail 60
+              exit 1
+            fi
+
+            echo "=== Уборка ==="
+            # docker images принимает только один позиционный аргумент — по репозиторию на вызов.
+            for repo in "${IMAGE_BASE_LC}-api" "${IMAGE_BASE_LC}-web"; do
+              docker images "$repo" --format '{{.Repository}}:{{.Tag}}' \
+                | grep -v ':latest$' \
+                | grep -v ":${IMAGE_TAG}$" \
+                | xargs -r docker rmi 2>/dev/null || true
+            done
+            docker image prune -f
+            docker builder prune -f --filter 'until=168h'
+
+            echo "=== Диск ==="
+            docker system df
+
+            echo "=== Готово: ${PUBLIC_ORIGIN} ==="
+
+  # ─────────────────────────────────────────────────────────
+  # Job 3: чистим старые версии пакетов в GHCR
+  # ─────────────────────────────────────────────────────────
+  cleanup-ghcr:
+    name: Cleanup GHCR (${{ matrix.package }})
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ['mini-dms-api', 'mini-dms-web']
+
+    steps:
+      - uses: actions/delete-package-versions@v5
+        with:
+          package-name: ${{ matrix.package }}
+          package-type: container
+          min-versions-to-keep: 5
+          delete-only-untagged-versions: false
