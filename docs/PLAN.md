@@ -127,6 +127,7 @@ Camunda в рантайме, Redis, очереди, кэш, эндпоинт у�
 sibedge-lab/
   AGENTS.md                    правила работы, стек, карта репозитория
   package.json                 workspaces ["api","web"] + скрипты-обёртки
+  eslint.config.js             границы модулей (import/no-restricted-paths) + базовые правила TS
   scripts/dev.mjs              запуск api и web одной командой (без зависимостей)
   scripts/check-boundaries.mjs проверка импортов между модулями
   docker-compose.yml           postgres:16 + volume
@@ -168,11 +169,10 @@ sibedge-lab/
       documents/[id]/+page.svelte, documents/[id]/+page.server.ts
       process/+page.svelte, process/+page.server.ts
     src/lib/{api.ts,types.ts,statuses.ts,schema.d.ts}
-    static/process.bpmn        копия docs/process.bpmn для отдачи как статика
   docs/
     PLAN.md                    этот файл
     guide/00-overview.md … 07-acceptance.md, troubleshooting.md
-    process.bpmn
+    process.bpmn               единственная копия; web импортирует её как строку (?raw)
     acceptance-protocol.md     генерируется скриптом
   README.md
 ```
@@ -360,7 +360,9 @@ API (`acceptance.ts`); восьмой, идемпотентность созда
 3. **Версия 1 при создании** — да, с пустым телом: иначе нарушается инвариант `current_version`.
 4. **Тесты** — `api/test/e2e/`, конфиг Playwright в корне: проверяют систему целиком.
 5. **Сидеры** — не делаем: демо-документы создаются через UI за полминуты.
-6. **Границы модулей** — `scripts/check-boundaries.mjs`; ESLint — долг в README.
+6. **Границы модулей** — правило ESLint `import/no-restricted-paths` (`eslint.config.js`,
+   `npm run lint`) и `scripts/check-boundaries.mjs` (`npm run check:boundaries`). Линтер даёт ошибку
+   в редакторе, скрипт проверяет то же без установки зависимостей.
 7. **Идемпотентность `POST /api/documents`** — необязательный заголовок `Idempotency-Key` (1..128):
    тело хешируется sha256 по рекурсивно каноническому JSON, ключ и ответ 201 лежат в
    `idempotency_keys` и пишутся в той же транзакции, что документ, версия и аудит. Ключ
@@ -386,7 +388,7 @@ API (`acceptance.ts`); восьмой, идемпотентность созда
 | `web/src/lib/api.ts` | «типизированный клиент» | `api.ts` + `types.ts` + генерируемый `schema.d.ts` | Генерация типов не перетирает ручной код |
 | Версия SvelteKit | «2.x» | прибита `2.70.4` | `sv create` ставит 3.x, `npm install` без пина притянет её |
 | `PUBLIC_API_URL` | «в `web`» | `$env/dynamic/public` | `$env/*/private` не отдаёт переменные с префиксом `PUBLIC_` |
-| Правило границ модулей | ESLint `no-restricted-imports` | `scripts/check-boundaries.mjs` | Линтер не настраивали; скрипт проверяет то же и запускается из `npm run check:boundaries` |
+| Правило границ модулей | ESLint `no-restricted-imports` | `eslint.config.js` (`import/no-restricted-paths`) + `scripts/check-boundaries.mjs` | `no-restricted-imports` не различает свой и чужой модуль; зоны описываются парами каталогов, скрипт работает без зависимостей |
 
 ---
 

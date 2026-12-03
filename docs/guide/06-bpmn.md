@@ -190,9 +190,9 @@
 - **`default="flow_gateway_rejected"`** у шлюза — ветка по умолчанию. В рантайме это ни на что не
   влияет, но отражает правило «не все согласования согласованы → отклонён».
 
-Файл лежит в двух местах: `docs/process.bpmn` (источник, его читают люди) и `web/static/process.bpmn`
-(копия, которую отдаёт веб). Копию нужно обновлять вместе с источником — иначе страница покажет
-старую схему. Проверка: `diff docs/process.bpmn web/static/process.bpmn`.
+Файл в репозитории один: `docs/process.bpmn`. Страница импортирует его как строку
+(`import xml from '../../../../docs/process.bpmn?raw'`), поэтому копия в `web/static/` не нужна:
+правка модели сразу попадает в сборку, а неверный путь — ошибка сборки, а не 404 в браузере.
 
 ---
 
@@ -278,6 +278,8 @@ export const load: PageServerLoad = async ({ url }) => {
 ```svelte
 <script lang="ts">
 	import { onMount } from 'svelte';
+	// Модель живёт в docs/ и подключается как строка: второй копии нет, ошибка пути — ошибка сборки.
+	import xml from '../../../../docs/process.bpmn?raw';
 	import { STATUS_TITLES } from '$lib/statuses';
 	import type { PageProps } from './$types';
 
@@ -314,13 +316,7 @@ export const load: PageServerLoad = async ({ url }) => {
 
 		(async () => {
 			try {
-				const [{ default: BpmnViewer }, xml] = await Promise.all([
-					import('bpmn-js/lib/Viewer'),
-					fetch('/process.bpmn').then((response) => {
-						if (!response.ok) throw new Error(`Не удалось загрузить схему: ${response.status}`);
-						return response.text();
-					})
-				]);
+				const { default: BpmnViewer } = await import('bpmn-js/lib/Viewer');
 				if (cancelled) return;
 				const instance = new BpmnViewer({ container }) as BpmnViewerInstance;
 				await instance.importXML(xml);
@@ -384,6 +380,12 @@ export const load: PageServerLoad = async ({ url }) => {
 `import('bpmn-js/lib/Viewer')` внутри `onMount` выполняется только в браузере. Vite при этом выносит
 библиотеку в отдельный чанк — она не попадает в основной бандл.
 
+XML модели — обычная строка, `window` ей не нужен, поэтому `?raw`-импорт стоит на верхнем уровне и
+работает при SSR. Раньше здесь был `fetch('/process.bpmn')`, а модель лежала дважды
+(`docs/process.bpmn` и копия `web/static/process.bpmn`): браузеру отдавалась статика, синхронность
+файлов держалась на дисциплине, а забытая копия давала 404 уже в браузере. Теперь источник один, и
+неверный путь ловит сборка.
+
 ### 6.3 Почему приведение типов
 
 У `bpmn-js` есть свои `.d.ts`, но `viewer.get('canvas')` возвращает `unknown` (вьюер не знает, что
@@ -413,12 +415,7 @@ export const load: PageServerLoad = async ({ url }) => {
 
 ## 7. Проверка
 
-1. Скопируйте модель в статику (в репозитории копия уже лежит, при правке модели обновляйте обе):
-
-   ```bash
-   cp docs/process.bpmn web/static/process.bpmn
-   ```
-
+1. Копировать модель никуда не нужно: страница импортирует `docs/process.bpmn` как строку.
 2. Откройте `http://localhost:5173/process` — схема без подсветки.
 3. Откройте карточку документа на согласовании → ссылка «показать процесс» → подсвечены обе задачи
    согласований (`task_lawyer`, `task_economist`).
@@ -466,7 +463,8 @@ export const load: PageServerLoad = async ({ url }) => {
 | Симптом | Причина | Лечение |
 |---|---|---|
 | `ReferenceError: window is not defined` при загрузке `/process` | `bpmn-js` импортирован на верхнем уровне | импорт внутри `onMount` |
-| «Не удалось загрузить схему: 404» | `web/static/process.bpmn` нет или переименован | вернуть файл, сверить `diff` с `docs/process.bpmn` |
+| Ошибка сборки «Could not resolve … docs/process.bpmn» | неверный путь `?raw`-импорта | проверить путь от `+page.svelte` до `docs/` |
+| В dev 403 на `/@fs/…/docs/process.bpmn` | Vite не разрешено читать выше корня `web/` | `allow: [fileURLToPath(new URL('../docs', import.meta.url))]` в `web/vite.config.ts` |
 | Подсветки нет | в `addMarker` переданы чужие id | сверить с `docs/process.bpmn` |
 | Класс есть, цвет не меняется | правило без `:global()` или без `!important` | как в примере выше |
 | Схема вылезает за контейнер | нет высоты у контейнера | `h-[420px]` и `zoom('fit-viewport')` |

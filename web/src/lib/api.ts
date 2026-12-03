@@ -1,6 +1,5 @@
 import { env } from '$env/dynamic/public';
 import type {
-	ApprovalDecision,
 	ApprovalRole,
 	CreatedDocument,
 	DocumentCard,
