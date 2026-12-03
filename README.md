@@ -64,5 +64,4 @@ Camunda в рантайме, сидеры: демо-документы созд�
 
 ## Долги
 
-- правило ESLint `no-restricted-imports` для границ модулей — сейчас `npm run check:boundaries`;
-- одна копия BPMN-модели вместо `docs/process.bpmn` + `web/static/process.bpmn`.
+- правило ESLint `no-restricted-imports` для границ модулей — сейчас `npm run check:boundaries`.

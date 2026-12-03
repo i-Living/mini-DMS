@@ -97,12 +97,11 @@
 
 | Симптом | Причина | Лечение |
 |---|---|---|
-| Схема пустая | `/process.bpmn` 404 | скопировать `docs/process.bpmn` в `web/static/` |
+| В dev 403 на `/@fs/…/docs/process.bpmn` | Vite не разрешено читать выше корня `web/` | `server.fs.allow: ['..']` в `web/vite.config.ts` |
 | Подсветки нет, ошибок нет | неверные id в `STATUS_TO_BPMN` | сверить с XML; bpmn-js молча игнорирует неизвестный id |
 | Класс `active` есть, цвет не меняется | CSS без `:global()` или без `!important` | правило из главы 06 |
 | `no process or collaboration to display` | в XML нет `<bpmn:process>` | проверить модель |
 | Схема обрезана | у контейнера нет высоты | `h-[420px]` и `zoom('fit-viewport')` |
-| Правки в `docs/process.bpmn` не видны | не обновлена копия в `web/static/` | `diff` и копирование |
 
 ---
 
