@@ -21,8 +21,31 @@ async function openDecision(page: Page, role: 'юрист' | 'экономист
 	return page.locator('[data-testid="approval"]').filter({ hasText: role });
 }
 
+/**
+ * Клик по решению с ожиданием ответа сервера. Форма уходит через `use:enhance`, без перехода,
+ * поэтому одного `click()` мало: следующий шаг мог начаться до того, как решение сохранилось,
+ * а `goto` — оборвать запрос.
+ */
+async function decide(
+	page: Page,
+	role: 'юрист' | 'экономист',
+	button: 'Согласовать' | 'Отклонить'
+): Promise<void> {
+	const card = await openDecision(page, role);
+	await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.url().includes('?/decision') &&
+				response.request().method() === 'POST' &&
+				response.status() < 400
+		),
+		card.getByRole('button', { name: button }).click()
+	]);
+}
+
 async function approve(page: Page, role: 'юрист' | 'экономист'): Promise<void> {
-	await (await openDecision(page, role)).getByRole('button', { name: 'Согласовать' }).click();
+	await decide(page, role, 'Согласовать');
+	await expect(await openDecision(page, role)).toContainText('согласовано');
 }
 
 test('1. Создание документа даёт черновик и номер', async ({ page }) => {
@@ -50,7 +73,9 @@ test('3. Отправка на согласование создаёт два с
 
 	await page.goto('/?status=on_approval');
 	const row = page.getByTestId('document-row').filter({ hasText: title });
-	await expect(row).toContainText('юрист, экономист');
+	// Порядок ролей в строке не контракт: проверяем наличие каждой.
+	await expect(row).toContainText('юрист');
+	await expect(row).toContainText('экономист');
 });
 
 test('4. После одного согласования статус не меняется, ждёт второго', async ({ page }) => {
@@ -91,7 +116,7 @@ test('7. Отклонение с комментарием и повторная 
 	await page.getByTestId('submit').click();
 	const lawyer = await openDecision(page, 'юрист');
 	await lawyer.getByPlaceholder('Комментарий (обязателен при отклонении)').fill('Нужна доработка');
-	await lawyer.getByRole('button', { name: 'Отклонить' }).click();
+	await decide(page, 'юрист', 'Отклонить');
 	await expect(page.getByTestId('status')).toHaveText('отклонён');
 
 	await page.getByTestId('submit').click();

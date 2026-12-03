@@ -1,7 +1,20 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
 
-/** Адрес API: тот же, что PUBLIC_API_URL у веба (по умолчанию порт из .env.example). */
-const API_URL = process.env.PUBLIC_API_URL ?? 'http://localhost:3000';
+/** Значение из файла окружения: конфиг запускается из корня, а env лежат в воркспейсах. */
+function fromEnvFile(path: string, key: string): string | undefined {
+	if (!existsSync(path)) return undefined;
+	const line = readFileSync(path, 'utf8')
+		.split('\n')
+		.find((entry) => entry.trim().startsWith(`${key}=`));
+	return line?.slice(line.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '');
+}
+
+/** Приоритет: переменная окружения → web/.env → api/.env (API_PORT) → штатный порт. */
+const API_URL =
+	process.env.PUBLIC_API_URL ??
+	fromEnvFile('web/.env', 'PUBLIC_API_URL') ??
+	`http://localhost:${fromEnvFile('api/.env', 'API_PORT') ?? '3000'}`;
 
 export default defineConfig({
 	testDir: './api/test/e2e',

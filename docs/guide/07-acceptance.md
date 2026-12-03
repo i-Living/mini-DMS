@@ -36,10 +36,23 @@
 ### 3.1 `playwright.config.ts` (в корне репозитория)
 
 ```ts
+import { existsSync, readFileSync } from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
 
-/** Адрес API: тот же, что PUBLIC_API_URL у веба (по умолчанию порт из .env.example). */
-const API_URL = process.env.PUBLIC_API_URL ?? 'http://localhost:3000';
+/** Значение из файла окружения: конфиг запускается из корня, а env лежат в воркспейсах. */
+function fromEnvFile(path: string, key: string): string | undefined {
+	if (!existsSync(path)) return undefined;
+	const line = readFileSync(path, 'utf8')
+		.split('\n')
+		.find((entry) => entry.trim().startsWith(`${key}=`));
+	return line?.slice(line.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '');
+}
+
+/** Приоритет: переменная окружения → web/.env → api/.env (API_PORT) → штатный порт. */
+const API_URL =
+	process.env.PUBLIC_API_URL ??
+	fromEnvFile('web/.env', 'PUBLIC_API_URL') ??
+	`http://localhost:${fromEnvFile('api/.env', 'API_PORT') ?? '3000'}`;
 
 export default defineConfig({
 	testDir: './api/test/e2e',
@@ -77,8 +90,10 @@ export default defineConfig({
 - **`webServer`** — массив из двух серверов. Playwright поднимает их сам, ждёт `url` и только потом
   начинает тесты. `reuseExistingServer: true` — если `npm run dev` уже запущен, ничего не
   перезапускается.
-- **`API_URL`** — тот же адрес, что `PUBLIC_API_URL` у веба; по умолчанию `http://localhost:3000`.
-  Если API поднят на другом порту, экспортируйте `PUBLIC_API_URL` перед запуском тестов.
+- **`API_URL`** — тот же адрес, что `PUBLIC_API_URL` у веба. Приоритет: переменная окружения →
+  `web/.env` → `api/.env` (`API_PORT`) → `http://localhost:3000`. Конфиг не тянет dotenv-пакет, а
+  читает нужную строку из файла: иначе на нестандартном порту `webServer` ждал бы 3000 и падал по
+  таймауту, хотя `npm run dev` поднимает всё правильно.
 - **`trace: 'retain-on-failure'`** — при падении остаётся трейс, который открывается
   `npx playwright show-trace`.
 
@@ -122,8 +137,31 @@ async function openDecision(page: Page, role: 'юрист' | 'экономист
 	return page.locator('[data-testid="approval"]').filter({ hasText: role });
 }
 
+/**
+ * Клик по решению с ожиданием ответа сервера. Форма уходит через `use:enhance`, без перехода,
+ * поэтому одного `click()` мало: следующий шаг мог начаться до того, как решение сохранилось,
+ * а `goto` — оборвать запрос.
+ */
+async function decide(
+	page: Page,
+	role: 'юрист' | 'экономист',
+	button: 'Согласовать' | 'Отклонить'
+): Promise<void> {
+	const card = await openDecision(page, role);
+	await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.url().includes('?/decision') &&
+				response.request().method() === 'POST' &&
+				response.status() < 400
+		),
+		card.getByRole('button', { name: button }).click()
+	]);
+}
+
 async function approve(page: Page, role: 'юрист' | 'экономист'): Promise<void> {
-	await (await openDecision(page, role)).getByRole('button', { name: 'Согласовать' }).click();
+	await decide(page, role, 'Согласовать');
+	await expect(await openDecision(page, role)).toContainText('согласовано');
 }
 
 test('1. Создание документа даёт черновик и номер', async ({ page }) => {
@@ -151,7 +189,9 @@ test('3. Отправка на согласование создаёт два с
 
 	await page.goto('/?status=on_approval');
 	const row = page.getByTestId('document-row').filter({ hasText: title });
-	await expect(row).toContainText('юрист, экономист');
+	// Порядок ролей в строке не контракт: проверяем наличие каждой.
+	await expect(row).toContainText('юрист');
+	await expect(row).toContainText('экономист');
 });
 
 test('4. После одного согласования статус не меняется, ждёт второго', async ({ page }) => {
@@ -192,7 +232,7 @@ test('7. Отклонение с комментарием и повторная 
 	await page.getByTestId('submit').click();
 	const lawyer = await openDecision(page, 'юрист');
 	await lawyer.getByPlaceholder('Комментарий (обязателен при отклонении)').fill('Нужна доработка');
-	await lawyer.getByRole('button', { name: 'Отклонить' }).click();
+	await decide(page, 'юрист', 'Отклонить');
 	await expect(page.getByTestId('status')).toHaveText('отклонён');
 
 	await page.getByTestId('submit').click();
@@ -213,8 +253,15 @@ test('7. Отклонение с комментарием и повторная 
 - **`expect(...).toHaveText(...)` вместо `waitForTimeout`** — Playwright сам ждёт до 5 секунд, тест
   не «мигает».
 - **В сценарии 6 проверяется отсутствие кнопок** после подписи — так проверяется неизменяемость
-  с точки зрения пользователя.
-- **В сценарии 7 проверяется сброс согласований** после повторной отправки.
+  с точки зрения пользователя; протокол вдобавок требует от 409 тело `{code, message}`, а не только
+  статус.
+- **`decide()` ждёт ответ `POST ?/decision`.** Форма уходит через `use:enhance`, без перехода, поэтому
+  `click()` возвращается раньше, чем решение сохранено; следующий `page.goto` мог оборвать запрос.
+- **В сценарии 7 проверяется сброс согласований** после повторной отправки: ровно две записи, роли
+  `lawyer` и `economist`, обе `pending` и без комментария. `every()` на пустом массиве вернул бы
+  `true`, поэтому количество проверяется отдельно.
+- **Порядок ролей в строке списка не контракт** — тест проверяет наличие каждой роли; в API порядок
+  задан явно (`ROLES` в `documents/service.ts`), чтобы интерфейс не зависел от порядка строк в БД.
 - **`waitForURL(/\/documents\//)` после создания** — без него ожидание `status` может застать
   список с десятком `data-testid="status"` и упасть на strict mode: Playwright ждёт один элемент,
   а видит много. Заодно это честная проверка, что редирект после `POST` действительно случился.
@@ -279,6 +326,8 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown; a
 	return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
 }
 
+type ApiErrorBody = { code: string; message: string };
+
 type Doc = { id: string; regNumber: string; status: string; currentVersion: number; versions: { version: number; body: string }[]; approvals: { role: string; decision: string; comment: string | null }[]; audit: { action: string }[] };
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -305,14 +354,26 @@ results.push(await scenario(1, 'Создание документа', async (ste
 	assert(created.body.status === 'draft', 'статус не draft');
 }));
 
-const workDoc = await (async () => {
+// Документ для сценариев 2–6 создаётся вне scenario(): если API упадёт здесь, каждая зависимая
+// проверка попадёт в протокол как «провалено», а отчёт всё равно запишется.
+let workDoc = '';
+let workDocError = '';
+try {
 	const created = await call<{ id: string }>('/api/documents', { method: 'POST', body: { title: 'Документ для сценариев' } });
-	return created.body.id;
-})();
+	workDoc = created.body.id;
+} catch (error) {
+	workDocError = error instanceof Error ? error.message : String(error);
+}
+
+function requireWorkDoc(): string {
+	assert(workDoc !== '', `документ для сценариев не создан: ${workDocError || 'API не ответил'}`);
+	return workDoc;
+}
 
 results.push(await scenario(2, 'Новая версия', async (steps) => {
-	const added = await call<{ version: number }>(`/api/documents/${workDoc}/versions`, { method: 'POST', body: { body: 'текст версии 2' } });
-	const card = await call<Doc>(`/api/documents/${workDoc}`);
+	const docId = requireWorkDoc();
+	const added = await call<{ version: number }>(`/api/documents/${docId}/versions`, { method: 'POST', body: { body: 'текст версии 2' } });
+	const card = await call<Doc>(`/api/documents/${docId}`);
 	steps.push({ action: 'POST /api/documents/:id/versions', expectation: 'version = 2, currentVersion = 2, в ленте version.added', actual: `version=${added.body.version}, currentVersion=${card.body.currentVersion}` });
 	assert(added.body.version === 2, 'версия не 2');
 	assert(card.body.currentVersion === 2, 'currentVersion не 2');
@@ -320,37 +381,50 @@ results.push(await scenario(2, 'Новая версия', async (steps) => {
 }));
 
 results.push(await scenario(3, 'Отправка на согласование', async (steps) => {
-	const submitted = await call<{ status: string }>(`/api/documents/${workDoc}/submit`, { method: 'POST' });
-	const card = await call<Doc>(`/api/documents/${workDoc}`);
+	const docId = requireWorkDoc();
+	const submitted = await call<{ status: string }>(`/api/documents/${docId}/submit`, { method: 'POST' });
+	const card = await call<Doc>(`/api/documents/${docId}`);
 	steps.push({ action: 'POST /api/documents/:id/submit', expectation: 'on_approval, два согласования pending', actual: `${submitted.body.status}, согласований: ${card.body.approvals.length}, pending: ${card.body.approvals.filter((a) => a.decision === 'pending').length}` });
 	assert(submitted.body.status === 'on_approval', 'статус не on_approval');
 	assert(card.body.approvals.length === 2 && card.body.approvals.every((a) => a.decision === 'pending'), 'согласования не созданы');
 }));
 
 results.push(await scenario(4, 'Одна согласование из двух', async (steps) => {
-	await call(`/api/documents/${workDoc}/approvals/lawyer/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:lawyer' });
-	const card = await call<Doc>(`/api/documents/${workDoc}`);
+	const docId = requireWorkDoc();
+	await call(`/api/documents/${docId}/approvals/lawyer/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:lawyer' });
+	const card = await call<Doc>(`/api/documents/${docId}`);
 	const list = await call<{ id: string; waitingFor: string[] }[]>('/api/documents?status=on_approval');
-	const row = list.body.find((item) => item.id === workDoc);
+	const row = list.body.find((item) => item.id === docId);
 	steps.push({ action: 'POST .../approvals/lawyer/decision approved', expectation: 'статус on_approval, ждёт экономиста', actual: `${card.body.status}, waitingFor=${row?.waitingFor.join(',')}` });
 	assert(card.body.status === 'on_approval', 'статус изменился раньше времени');
 	assert(row?.waitingFor.join(',') === 'economist', 'в списке не ждёт экономиста');
 }));
 
 results.push(await scenario(5, 'Оба согласования', async (steps) => {
-	const decided = await call<{ status: string }>(`/api/documents/${workDoc}/approvals/economist/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:economist' });
+	const docId = requireWorkDoc();
+	const decided = await call<{ status: string }>(`/api/documents/${docId}/approvals/economist/decision`, { method: 'POST', body: { decision: 'approved' }, actor: 'user:economist' });
 	steps.push({ action: 'POST .../approvals/economist/decision approved', expectation: 'статус approved', actual: decided.body.status });
 	assert(decided.body.status === 'approved', 'статус не approved');
 }));
 
 results.push(await scenario(6, 'Подпись и запрет изменений', async (steps) => {
-	const signed = await call<{ status: string }>(`/api/documents/${workDoc}/sign`, { method: 'POST' });
-	const again = await call(`/api/documents/${workDoc}/sign`, { method: 'POST' });
-	const edit = await call(`/api/documents/${workDoc}/versions`, { method: 'POST', body: { body: 'поздно' } });
-	steps.push({ action: 'POST /sign дважды и POST /versions', expectation: 'signed, затем 409 с текстом', actual: `${signed.body.status}, ${again.status}, ${edit.status}` });
+	const docId = requireWorkDoc();
+	const signed = await call<{ status: string }>(`/api/documents/${docId}/sign`, { method: 'POST' });
+	const again = await call<ApiErrorBody>(`/api/documents/${docId}/sign`, { method: 'POST' });
+	const edit = await call<ApiErrorBody>(`/api/documents/${docId}/versions`, { method: 'POST', body: { body: 'поздно' } });
+	steps.push({
+		action: 'POST /sign дважды и POST /versions',
+		expectation: 'signed, затем 409 с {code, message}',
+		actual: `${signed.body.status}, ${again.status} ${again.body.code}, ${edit.status} ${edit.body.code}`
+	});
 	assert(signed.body.status === 'signed', 'статус не signed');
 	assert(again.status === 409, 'повторная подпись не 409');
 	assert(edit.status === 409, 'правка подписанного не 409');
+	// Одного статуса мало: протокол обещает текст ошибки по контракту `{code, message}`.
+	for (const [name, body] of [['повторная подпись', again.body], ['правка подписанного', edit.body]] as const) {
+		assert(typeof body?.code === 'string' && body.code !== '', `${name}: в ответе нет code`);
+		assert(typeof body?.message === 'string' && body.message !== '', `${name}: в ответе нет message`);
+	}
 }));
 
 results.push(await scenario(7, 'Отклонение и повторная отправка', async (steps) => {
@@ -363,7 +437,13 @@ results.push(await scenario(7, 'Отклонение и повторная от�
 	steps.push({ action: 'reject с комментарием → submit', expectation: 'rejected, затем on_approval с чистыми согласованиями', actual: `${rejected.body.status} → ${resubmitted.body.status}, pending=${card.body.approvals.filter((a) => a.decision === 'pending').length}` });
 	assert(rejected.body.status === 'rejected', 'статус не rejected');
 	assert(resubmitted.body.status === 'on_approval', 'повторная отправка не сработала');
-	assert(card.body.approvals.every((a) => a.decision === 'pending' && a.comment === null), 'согласования не пересозданы');
+	const roles = card.body.approvals.map((a) => a.role).sort().join(',');
+	assert(card.body.approvals.length === 2, `ожидали 2 согласования, получили ${card.body.approvals.length}`);
+	assert(roles === 'economist,lawyer', `ожидали роли economist и lawyer, получили ${roles}`);
+	assert(
+		card.body.approvals.every((a) => a.decision === 'pending' && a.comment === null),
+		'согласования не пересозданы'
+	);
 }));
 
 const passed = results.filter((item) => item.passed).length;
@@ -443,52 +523,58 @@ npm run acceptance             # из корня
 ```js
 /**
  * Проверяет, что модули не импортируют внутренности друг друга.
- * Разрешено: modules/<чужой>/public.ts. Запрещено: service|repository|schemas|models.
- * Понимает и относительные пути (`../approvals/service`), и алиасы с `modules/...`.
+ * Разрешено: modules/<чужой>/public.ts. Запрещено: всё остальное в чужом модуле.
+ *
+ * Учитывает относительные пути (`../approvals/service`), побочные `import '…'`,
+ * динамические `import('…')` и не считает импортом текст в комментариях.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../api/src/modules', import.meta.url));
-const OWNER = /modules\/([a-z-]+)\/(public|service|repository|schemas|models)(?:\.ts)?$/;
 
 function walk(dir) {
 	return readdirSync(dir).flatMap((entry) => {
 		const path = join(dir, entry);
-		return statSync(path).isDirectory() ? walk(path) : [path];
+		if (statSync(path).isDirectory()) return walk(path);
+		return path.endsWith('.ts') ? [path] : [];
 	});
 }
 
-const problems = [];
-for (const file of walk(ROOT)) {
-	const ownerMatch = file.match(OWNER);
-	if (!ownerMatch) continue;
-	const owner = ownerMatch[1];
-	const source = readFileSync(file, 'utf8');
-	// Два вида импорта: `import { x } from '…'` и побочный `import '…'` — второй без `from`,
-	// и на нём проверка «в лоб» пропускала бы нарушение.
-	const specifiers = [
-		...source.matchAll(/from\s+['"]([^'"]+)['"]/g),
-		...source.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm)
-	].map((match) => match[1]);
+/** Комментарий с примером импорта — не импорт: вырезаем до поиска. */
+function stripComments(source) {
+	return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
 
-	for (const specifier of specifiers) {
-		// Относительный импорт разрешаем от самого файла: иначе `../approvals/service` проходит
-		// проверку только потому, что в строке нет слова `modules/`.
-		const resolved = specifier.startsWith('.')
-			? resolve(dirname(file), specifier)
-			: specifier.replace(/\.ts$/, '');
-		const target = resolved.match(OWNER);
-		if (!target) continue;
-		const [, targetModule, targetFile] = target;
-		if (targetModule !== owner && targetFile !== 'public') {
-			problems.push(`${relative(process.cwd(), file)}: импорт ${specifier}`);
+const IMPORT_PATTERNS = [
+	/from\s+['"]([^'"]+)['"]/g, // import { x } from '…'
+	/^\s*import\s+['"]([^'"]+)['"]/gm, // import '…'
+	/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g // import('…')
+];
+
+const problems = new Set();
+for (const file of walk(ROOT)) {
+	// Владелец — каталог модуля, а не имя файла: routes.ts тоже принадлежит documents.
+	const owner = relative(ROOT, file).split(sep)[0];
+	const source = stripComments(readFileSync(file, 'utf8'));
+	for (const pattern of IMPORT_PATTERNS) {
+		for (const match of source.matchAll(pattern)) {
+			const specifier = match[1];
+			const resolved = specifier.startsWith('.') ? resolve(dirname(file), specifier) : specifier;
+			const parts = resolved.split(/[\\/]/);
+			const at = parts.lastIndexOf('modules');
+			if (at === -1 || at + 2 >= parts.length) continue;
+			const targetModule = parts[at + 1];
+			const targetFile = basename(parts[at + 2]);
+			if (targetModule === owner) continue;
+			if (targetFile === 'public' || targetFile === 'public.ts') continue;
+			problems.add(`${relative(process.cwd(), file)}: импорт ${specifier}`);
 		}
 	}
 }
 
-if (problems.length > 0) {
+if (problems.size > 0) {
 	console.error('Нарушены границы модулей:');
 	for (const problem of problems) console.error(`  ${problem}`);
 	process.exit(1);
@@ -516,6 +602,16 @@ npm run check:boundaries
 
 Оба случая проверены: каждый даёт код 1 и строку вида
 `api/src/modules/documents/service.ts: импорт ../approvals/service`.
+
+Ещё три вещи, которые ловит полная версия:
+
+- **файлы с другими именами** (`routes.ts`, `index.ts`) — владелец определяется по каталогу модуля,
+  иначе импорт чужого `routes.ts` проходил незамеченным;
+- **динамический `import('…')`** со строковым путём;
+- **комментарии не считаются импортом**: `// Пример: import … from '../approvals/service.ts'`
+  больше не роняет проверку.
+
+Проверено каждым случаем отдельно: нарушение даёт код 1, комментарий и `public.ts` проходят.
 
 ---
 

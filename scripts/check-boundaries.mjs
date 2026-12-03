@@ -1,51 +1,57 @@
 /**
  * Проверяет, что модули не импортируют внутренности друг друга.
- * Разрешено: modules/<чужой>/public.ts. Запрещено: service|repository|schemas|models.
- * Понимает и относительные пути (`../approvals/service`), и алиасы с `modules/...`.
+ * Разрешено: modules/<чужой>/public.ts. Запрещено: всё остальное в чужом модуле.
+ *
+ * Учитывает относительные пути (`../approvals/service`), побочные `import '…'`,
+ * динамические `import('…')` и не считает импортом текст в комментариях.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../api/src/modules', import.meta.url));
-const OWNER = /modules\/([a-z-]+)\/(public|service|repository|schemas|models)(?:\.ts)?$/;
 
 function walk(dir) {
 	return readdirSync(dir).flatMap((entry) => {
 		const path = join(dir, entry);
-		return statSync(path).isDirectory() ? walk(path) : [path];
+		if (statSync(path).isDirectory()) return walk(path);
+		return path.endsWith('.ts') ? [path] : [];
 	});
 }
 
-const problems = [];
-for (const file of walk(ROOT)) {
-	const ownerMatch = file.match(OWNER);
-	if (!ownerMatch) continue;
-	const owner = ownerMatch[1];
-	const source = readFileSync(file, 'utf8');
-	// Два вида импорта: `import { x } from '…'` и побочный `import '…'` — второй без `from`,
-	// и на нём проверка «в лоб» пропускала бы нарушение.
-	const specifiers = [
-		...source.matchAll(/from\s+['"]([^'"]+)['"]/g),
-		...source.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm)
-	].map((match) => match[1]);
+/** Комментарий с примером импорта — не импорт: вырезаем до поиска. */
+function stripComments(source) {
+	return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
 
-	for (const specifier of specifiers) {
-		// Относительный импорт разрешаем от самого файла: иначе `../approvals/service` проходит
-		// проверку только потому, что в строке нет слова `modules/`.
-		const resolved = specifier.startsWith('.')
-			? resolve(dirname(file), specifier)
-			: specifier.replace(/\.ts$/, '');
-		const target = resolved.match(OWNER);
-		if (!target) continue;
-		const [, targetModule, targetFile] = target;
-		if (targetModule !== owner && targetFile !== 'public') {
-			problems.push(`${relative(process.cwd(), file)}: импорт ${specifier}`);
+const IMPORT_PATTERNS = [
+	/from\s+['"]([^'"]+)['"]/g, // import { x } from '…'
+	/^\s*import\s+['"]([^'"]+)['"]/gm, // import '…'
+	/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g // import('…')
+];
+
+const problems = new Set();
+for (const file of walk(ROOT)) {
+	// Владелец — каталог модуля, а не имя файла: routes.ts тоже принадлежит documents.
+	const owner = relative(ROOT, file).split(sep)[0];
+	const source = stripComments(readFileSync(file, 'utf8'));
+	for (const pattern of IMPORT_PATTERNS) {
+		for (const match of source.matchAll(pattern)) {
+			const specifier = match[1];
+			const resolved = specifier.startsWith('.') ? resolve(dirname(file), specifier) : specifier;
+			const parts = resolved.split(/[\\/]/);
+			const at = parts.lastIndexOf('modules');
+			if (at === -1 || at + 2 >= parts.length) continue;
+			const targetModule = parts[at + 1];
+			const targetFile = basename(parts[at + 2]);
+			if (targetModule === owner) continue;
+			if (targetFile === 'public' || targetFile === 'public.ts') continue;
+			problems.add(`${relative(process.cwd(), file)}: импорт ${specifier}`);
 		}
 	}
 }
 
-if (problems.length > 0) {
+if (problems.size > 0) {
 	console.error('Нарушены границы модулей:');
 	for (const problem of problems) console.error(`  ${problem}`);
 	process.exit(1);
