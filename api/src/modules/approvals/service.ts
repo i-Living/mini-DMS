@@ -24,7 +24,7 @@ export async function getDecisions(
 	}));
 }
 
-/** Пересоздаёт две визы под версию: строки той же версии сбрасываются в pending. */
+/** Пересоздаёт два согласования под версию: строки той же версии сбрасываются в pending. */
 export async function createPending(documentId: string, version: number, tx: Transaction): Promise<void> {
 	for (const role of repo.ROLES) {
 		const existing = await repo.findOne(documentId, version, role, tx);
@@ -46,7 +46,7 @@ export async function decide(
 ): Promise<void> {
 	const row = await repo.findOne(documentId, version, role, tx);
 	if (!row) {
-		throw new AppError('VISA_NOT_FOUND', 'Визы для этой версии не найдены', 409);
+		throw new AppError('APPROVAL_NOT_FOUND', 'Согласования для этой версии не найдены', 409);
 	}
 	await repo.applyDecision(row, { decision, comment }, tx);
 }

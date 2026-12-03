@@ -4,7 +4,7 @@
 После этой главы: четыре эндпоинта документов, регистрационный номер из последовательности, версии в
 транзакции, журнал аудита.
 
-> В этой главе `waitingFor` в списке и `approvals` в карточке ещё пустые: визы появятся в главе 03.
+> В этой главе `waitingFor` в списке и `approvals` в карточке ещё пустые: согласования появятся в главе 03.
 > Так этапы остаются проверяемыми по отдельности.
 
 ---
@@ -348,7 +348,7 @@ export async function listDocuments(status?: DocumentStatus) {
 	});
 }
 
-/** Документ с версиями. Визами занимается модуль approvals — сюда их не тянем. */
+/** Документ с версиями. Согласованиями занимается модуль approvals — сюда их не тянем. */
 export async function loadCard(id: string) {
 	return Document.findByPk(id, {
 		include: [{ model: DocumentVersion, as: 'versions' }],
@@ -424,7 +424,7 @@ export async function list(status?: Document['status']): Promise<DocumentView[]>
 		title: doc.title,
 		status: doc.status,
 		currentVersion: doc.currentVersion,
-		waitingFor: [] // заполним в главе 03, когда появятся визы
+		waitingFor: [] // заполним в главе 03, когда появятся согласования
 	}));
 }
 ```
@@ -805,5 +805,5 @@ curl -s 'localhost:3000/api/documents?status=draft'
 
 ## 8. Что дальше
 
-[03-approvals.md](03-approvals.md): визы, решения, переходы статусов, подпись и запрет изменений.
+[03-approvals.md](03-approvals.md): согласования, решения, переходы статусов, подпись и запрет изменений.
 Там же появятся настоящие `waitingFor` и `approvals` в ответах.

@@ -45,7 +45,7 @@
 	</section>
 
 	<section class="mt-6">
-		<h2 class="text-lg font-semibold">Визы</h2>
+		<h2 class="text-lg font-semibold">Согласования</h2>
 		<div class="mt-2 grid gap-3 md:grid-cols-2">
 			{#each doc.approvals as approval (approval.role)}
 				<article class="rounded border p-3" data-testid="approval">
@@ -80,7 +80,7 @@
 					{/if}
 				</article>
 			{:else}
-				<p class="text-sm text-gray-600">Визы появятся после отправки на согласование.</p>
+				<p class="text-sm text-gray-600">Согласований пока нет: отправьте документ, и здесь появятся решения ролей.</p>
 			{/each}
 		</div>
 	</section>

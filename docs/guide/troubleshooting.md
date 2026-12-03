@@ -54,7 +54,7 @@
 | `Cannot find migration file …001-create-documents.js` при `undo:all` | миграции переименованы после применения | сбросить базу и накатить заново (SequelizeMeta помнит старые имена) |
 | `EagerLoadingError: DocumentVersion is not associated to Document!` | модели импортированы в обход `models/index.ts` | импортировать из `models/index.ts` |
 | `column Document.updated_at does not exist` | модель ждёт `updated_at`, в таблице его нет | `timestamps: true, updatedAt: false` |
-| `duplicate key value violates unique constraint "approvals_document_id_version_role_unique"` | повторная отправка вставляет визы | `createPending` обновляет существующие строки |
+| `duplicate key value violates unique constraint "approvals_document_id_version_role_unique"` | повторная отправка вставляет согласования | `createPending` обновляет существующие строки |
 | После отката транзакции осталась запись в `audit_log` | вызов без `{ transaction: t }` | проверить все вызовы в транзакции |
 | `nextval` возвращает строку, а не число | `bigint` в драйвере `pg` | `::text` + `Number(...)`, как в `nextRegNumber` |
 
@@ -110,7 +110,7 @@
 
 | Симптом | Причина | Лечение |
 |---|---|---|
-| `Executable doesn't exist at …/chromium_headless_shell-1255` | ревизия браузера не совпадает с версией пакета | `npx playwright install chromium`; версия `@playwright/test` прибита |
+| `Executable doesn't exist at …/chromium_headless_shell-1255` | ресогласованийия браузера не совпадает с версией пакета | `npx playwright install chromium`; версия `@playwright/test` прибита |
 | `webServer` таймаут | сервер падает на старте | запустить `npm run dev` руками, посмотреть ошибку |
 | Тест вводит текст, а поле пустое | гонка с гидратацией | `bind:value` в форме (глава 04) |
 | `strict mode violation: getByTestId('status') resolved to N elements` | селектор не уникален на странице (список + карточка) | уточнить локатор: `row.getByTestId('status')` |
