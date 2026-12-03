@@ -111,7 +111,7 @@
 		<bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="approval_process">
 			<bpmndi:BPMNShape id="start_di" bpmnElement="start">
 				<dc:Bounds x="152" y="182" width="36" height="36" />
-				<bpmndi:BPMNLabel><dc:Bounds x="128" y="225" width="84" height="14" /></bpmndi:BPMNLabel>
+				<bpmndi:BPMNLabel><dc:Bounds x="110" y="225" width="120" height="14" /></bpmndi:BPMNLabel>
 			</bpmndi:BPMNShape>
 			<bpmndi:BPMNShape id="task_draft_di" bpmnElement="task_draft">
 				<dc:Bounds x="240" y="160" width="100" height="80" />
@@ -124,14 +124,14 @@
 			</bpmndi:BPMNShape>
 			<bpmndi:BPMNShape id="gateway_di" bpmnElement="gateway_all_approved" isMarkerVisible="true">
 				<dc:Bounds x="610" y="175" width="50" height="50" />
-				<bpmndi:BPMNLabel><dc:Bounds x="600" y="145" width="70" height="27" /></bpmndi:BPMNLabel>
+				<bpmndi:BPMNLabel><dc:Bounds x="575" y="143" width="120" height="27" /></bpmndi:BPMNLabel>
 			</bpmndi:BPMNShape>
 			<bpmndi:BPMNShape id="task_sign_di" bpmnElement="task_sign">
 				<dc:Bounds x="720" y="160" width="100" height="80" />
 			</bpmndi:BPMNShape>
 			<bpmndi:BPMNShape id="end_signed_di" bpmnElement="end_signed">
 				<dc:Bounds x="880" y="182" width="36" height="36" />
-				<bpmndi:BPMNLabel><dc:Bounds x="872" y="225" width="53" height="14" /></bpmndi:BPMNLabel>
+				<bpmndi:BPMNLabel><dc:Bounds x="863" y="225" width="70" height="14" /></bpmndi:BPMNLabel>
 			</bpmndi:BPMNShape>
 			<bpmndi:BPMNShape id="end_rejected_di" bpmnElement="end_rejected">
 				<dc:Bounds x="722" y="320" width="36" height="36" />
@@ -179,7 +179,6 @@
 		</bpmndi:BPMNPlane>
 	</bpmndi:BPMNDiagram>
 </bpmn:definitions>
-
 ```
 
 Что важно в этом файле:
@@ -285,6 +284,7 @@ export const load: PageServerLoad = async ({ url }) => {
 	type BpmnCanvas = {
 		zoom: (value: string) => void;
 		addMarker: (id: string, className: string) => void;
+		removeMarker: (id: string, className: string) => void;
 	};
 	type BpmnViewerInstance = {
 		importXML: (xml: string) => Promise<unknown>;
@@ -295,9 +295,21 @@ export const load: PageServerLoad = async ({ url }) => {
 	let { data }: PageProps = $props();
 	let container: HTMLDivElement;
 	let error = $state<string | null>(null);
+	let viewer = $state<BpmnViewerInstance | null>(null);
+	// Подсветку держим отдельно: при переходе между документами поиск по ?documentId меняется,
+	// компонент не пересоздаётся, а шаг должен переехать.
+	let marked: string[] = [];
+
+	$effect(() => {
+		const activeIds = data.activeIds;
+		if (!viewer) return;
+		const canvas = viewer.get('canvas') as BpmnCanvas;
+		for (const id of marked) canvas.removeMarker(id, 'active');
+		for (const id of activeIds) canvas.addMarker(id, 'active');
+		marked = activeIds;
+	});
 
 	onMount(() => {
-		let viewer: BpmnViewerInstance | null = null;
 		let cancelled = false;
 
 		(async () => {
@@ -311,7 +323,6 @@ export const load: PageServerLoad = async ({ url }) => {
 				await instance.importXML(xml);
 				const canvas = instance.get('canvas') as BpmnCanvas;
 				canvas.zoom('fit-viewport');
-				for (const id of data.activeIds) canvas.addMarker(id, 'active');
 				viewer = instance;
 			} catch (cause) {
 				error = cause instanceof Error ? cause.message : String(cause);
@@ -321,6 +332,7 @@ export const load: PageServerLoad = async ({ url }) => {
 		return () => {
 			cancelled = true;
 			viewer?.destroy();
+			viewer = null;
 		};
 	});
 </script>
@@ -347,6 +359,8 @@ export const load: PageServerLoad = async ({ url }) => {
 	<div
 		bind:this={container}
 		class="mt-4 h-[420px] w-full rounded border bg-white"
+		role="img"
+		aria-label="Схема процесса согласования"
 		data-testid="bpmn"
 	></div>
 </main>
@@ -379,7 +393,14 @@ export const load: PageServerLoad = async ({ url }) => {
 свой хеш и правило не сработает. `!important` нужен, потому что bpmn-js рисует stroke инлайновым
 стилем.
 
-### 6.5 Что делает `addMarker`
+### 6.5 Почему подсветка в `$effect`, а не в `onMount`
+
+При переходе `/process?documentId=A` → `/process?documentId=B` SvelteKit меняет только `data`:
+компонент не пересоздаётся, и `onMount` второй раз не сработает — подсветка осталась бы от прошлого
+документа. `$effect` срабатывает на изменение `data.activeIds`, снимает прежние маркеры через
+`removeMarker` и ставит новые.
+
+### 6.6 Что делает `addMarker`
 
 `canvas.addMarker(id, 'active')` добавляет элементу CSS-класс `active`. Дальше работает наше правило.
 Если id нет в схеме, bpmn-js молча ничего не сделает — поэтому опечатка в `STATUS_TO_BPMN` не даёт

@@ -6,6 +6,7 @@
 	type BpmnCanvas = {
 		zoom: (value: string) => void;
 		addMarker: (id: string, className: string) => void;
+		removeMarker: (id: string, className: string) => void;
 	};
 	type BpmnViewerInstance = {
 		importXML: (xml: string) => Promise<unknown>;
@@ -16,9 +17,21 @@
 	let { data }: PageProps = $props();
 	let container: HTMLDivElement;
 	let error = $state<string | null>(null);
+	let viewer = $state<BpmnViewerInstance | null>(null);
+	// Подсветку держим отдельно: при переходе между документами поиск по ?documentId меняется,
+	// компонент не пересоздаётся, а шаг должен переехать.
+	let marked: string[] = [];
+
+	$effect(() => {
+		const activeIds = data.activeIds;
+		if (!viewer) return;
+		const canvas = viewer.get('canvas') as BpmnCanvas;
+		for (const id of marked) canvas.removeMarker(id, 'active');
+		for (const id of activeIds) canvas.addMarker(id, 'active');
+		marked = activeIds;
+	});
 
 	onMount(() => {
-		let viewer: BpmnViewerInstance | null = null;
 		let cancelled = false;
 
 		(async () => {
@@ -32,7 +45,6 @@
 				await instance.importXML(xml);
 				const canvas = instance.get('canvas') as BpmnCanvas;
 				canvas.zoom('fit-viewport');
-				for (const id of data.activeIds) canvas.addMarker(id, 'active');
 				viewer = instance;
 			} catch (cause) {
 				error = cause instanceof Error ? cause.message : String(cause);
@@ -42,6 +54,7 @@
 		return () => {
 			cancelled = true;
 			viewer?.destroy();
+			viewer = null;
 		};
 	});
 </script>
@@ -68,6 +81,8 @@
 	<div
 		bind:this={container}
 		class="mt-4 h-[420px] w-full rounded border bg-white"
+		role="img"
+		aria-label="Схема процесса согласования"
 		data-testid="bpmn"
 	></div>
 </main>
