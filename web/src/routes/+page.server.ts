@@ -1,5 +1,5 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { createDocument, isApiError } from '$lib/api';
+import { createDocument, isApiError, listDocuments } from '$lib/api';
 import { DOCUMENT_STATUSES } from '$lib/statuses';
 import type { DocumentStatus, CreatedDocument } from '$lib/types';
 import type { Actions, PageServerLoad } from './$types';
@@ -9,18 +9,25 @@ function parseStatus(value: string | null): DocumentStatus | undefined {
 }
 
 export const load: PageServerLoad = async ({ url, parent }) => {
-	// Реестр уже загружен каркасом: здесь только фильтр и его счётчики.
-	const { documents, counts, railError } = await parent();
 	const status = parseStatus(url.searchParams.get('status')) ?? null;
+	// Счётчики рейла общие для всех экранов и приходят из каркаса.
+	const { counts } = await parent();
 
-	return {
-		documents: status ? documents.filter((doc) => doc.status === status) : documents,
-		counts,
-		waiting: counts.waiting,
-		status,
-		// Ошибка API приходит из каркаса: рейл без счётчиков и текст над таблицей.
-		loadError: railError
-	};
+	try {
+		// Список грузим в загрузчике страницы, а не берём из каркаса: при смене фильтра
+		// он перечитывается всегда, даже если предыдущая загрузка упала на недоступном API.
+		const documents = await listDocuments(status ?? undefined);
+		return { documents, counts, waiting: counts.waiting, status, loadError: null };
+	} catch (error) {
+		if (!isApiError(error)) throw error;
+		return {
+			documents: [],
+			counts,
+			waiting: counts.waiting,
+			status,
+			loadError: error.message
+		};
+	}
 };
 
 export const actions: Actions = {
