@@ -197,5 +197,7 @@ Camunda в рантайме, Redis, очереди, кэш. Появилось �
 - **`paranoid: true`** включён, но эндпоинта удаления нет — не добавлять.
 - **UUID.** В Postgres 16 `gen_random_uuid()` есть без расширений; `uuid-ossp` не тянуть.
 - **Написание статусов.** Только `on_approval`, не `onApproval`; в БД enum, в TS union.
+- **`cookie` в вебе.** API тянет в корень `cookie@2` через `light-my-request`, а `@sveltejs/kit` ждёт
+  0.6 — без явной зависимости `cookie: 0.6.0` в `web/package.json` падает prerender при `vite build`.
 - **Схемы ответов.** Без `response.content` в OpenAPI типы клиента получаются `undefined` и
   `openapi-typescript` падает на `application/json`.

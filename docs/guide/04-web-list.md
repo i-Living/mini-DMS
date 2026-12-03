@@ -79,12 +79,20 @@ src/routes/
     "tailwindcss": "4.3.5",
     "typescript": "5.9.3",
     "vite": "7.3.8"
+  },
+  "dependencies": {
+    "cookie": "0.6.0"
   }
 }
 ```
 
 Команда `types` живёт в вебе, потому что генерирует файл внутри `web/src/lib/`. Запускать её нужно при
 поднятом API.
+
+`cookie` в зависимостях — не для кода, а для сборки: `@sveltejs/kit` приносит свою версию 0.6.0 внутрь
+своего `node_modules`, а API тянет в корень `cookie@2` через `light-my-request`. Node, загружая
+собранный сервер, идёт вверх по каталогам и находит корневую двойку, где нет `parse` — `vite build`
+падает на шаге prerender. Явная зависимость кладёт 0.6.0 в `web/node_modules`, и сборка проходит.
 
 ### 3.2 `web/svelte.config.js`
 
@@ -490,6 +498,7 @@ curl -s -H 'Accept: text/html' -X POST -d 'title=Приказ' \
 | Tailwind-классы не применяются | плагин не подключён или нет `@import 'tailwindcss'` | проверить `vite.config.ts` и `app.css` |
 | `Не задана переменная окружения PUBLIC_API_URL` | нет `web/.env` | создать, перезапустить dev |
 | `npm run dev` падает с `EADDRINUSE :5173` | висит предыдущий процесс | `ss -ltnp \| grep 5173`, убить |
+| `vite build` падает с `does not provide an export named 'parse'` | в корне `node_modules` лежит `cookie@2` от API, kit ждёт 0.6 | `"cookie": "0.6.0"` в `web/package.json` |
 
 ---
 
