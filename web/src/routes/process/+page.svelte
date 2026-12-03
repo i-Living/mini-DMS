@@ -38,7 +38,10 @@
 			try {
 				const [{ default: BpmnViewer }, xml] = await Promise.all([
 					import('bpmn-js/lib/Viewer'),
-					fetch('/process.bpmn').then((response) => response.text())
+					fetch('/process.bpmn').then((response) => {
+						if (!response.ok) throw new Error(`Не удалось загрузить схему: ${response.status}`);
+						return response.text();
+					})
 				]);
 				if (cancelled) return;
 				const instance = new BpmnViewer({ container }) as BpmnViewerInstance;

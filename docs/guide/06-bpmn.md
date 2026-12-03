@@ -316,7 +316,10 @@ export const load: PageServerLoad = async ({ url }) => {
 			try {
 				const [{ default: BpmnViewer }, xml] = await Promise.all([
 					import('bpmn-js/lib/Viewer'),
-					fetch('/process.bpmn').then((response) => response.text())
+					fetch('/process.bpmn').then((response) => {
+						if (!response.ok) throw new Error(`Не удалось загрузить схему: ${response.status}`);
+						return response.text();
+					})
 				]);
 				if (cancelled) return;
 				const instance = new BpmnViewer({ container }) as BpmnViewerInstance;
@@ -463,7 +466,7 @@ export const load: PageServerLoad = async ({ url }) => {
 | Симптом | Причина | Лечение |
 |---|---|---|
 | `ReferenceError: window is not defined` при загрузке `/process` | `bpmn-js` импортирован на верхнем уровне | импорт внутри `onMount` |
-| Схема пустая, ошибок нет | не загрузился XML (`/process.bpmn` 404) | проверить `web/static/process.bpmn` |
+| «Не удалось загрузить схему: 404» | `web/static/process.bpmn` нет или переименован | вернуть файл, сверить `diff` с `docs/process.bpmn` |
 | Подсветки нет | в `addMarker` переданы чужие id | сверить с `docs/process.bpmn` |
 | Класс есть, цвет не меняется | правило без `:global()` или без `!important` | как в примере выше |
 | Схема вылезает за контейнер | нет высоты у контейнера | `h-[420px]` и `zoom('fit-viewport')` |
